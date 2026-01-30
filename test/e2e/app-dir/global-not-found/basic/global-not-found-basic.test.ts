@@ -1,5 +1,5 @@
 import { nextTestSetup } from 'e2e-utils'
-import { waitForNoRedbox } from 'next-test-utils'
+import { retry, waitForNoRedbox } from 'next-test-utils'
 
 describe('global-not-found - basic', () => {
   const { next, isNextDev } = nextTestSetup({
@@ -39,6 +39,51 @@ describe('global-not-found - basic', () => {
     // There's no not-found boundary in the root layout, show the default not-found.js
     expect(await browser.elementByCss('body').text()).toBe(
       '404\nThis page could not be found.'
+    )
+  })
+
+  it('should render global-not-found when notFound() is triggered via client interaction', async () => {
+    const browser = await next.browser('/client-trigger')
+
+    // Wait for page to be ready and hydration to complete
+    await retry(async () => {
+      expect(await browser.elementByCss('#page-title').text()).toBe(
+        'Client Trigger Not Found Page'
+      )
+    }, 10000)
+
+    // Wait for HMR to settle and hydration useEffect to run
+    if (isNextDev) {
+      await new Promise((resolve) => setTimeout(resolve, 2000))
+    }
+
+    // Click button to trigger notFound()
+    await browser.elementByCss('#trigger-not-found').click()
+
+    // Wait for global-not-found content to appear
+    await retry(async () => {
+      expect(await browser.elementByCss('#global-error-title').text()).toBe(
+        'global-not-found'
+      )
+    }, 15000)
+    expect(
+      await browser.elementByCss('html').getAttribute('data-global-not-found')
+    ).toBe('true')
+
+    // URL should remain unchanged
+    expect(await browser.url()).toContain('/client-trigger')
+  })
+
+  it('should allow notFound() in layout when globalNotFound is enabled', async () => {
+    const browser = await next.browser('/layout-not-found')
+    if (isNextDev) {
+      await waitForNoRedbox(browser)
+    }
+
+    // Should render the not-found content within root layout (not throw error)
+    expect(await browser.elementByCss('html').getAttribute('lang')).toBe('en')
+    expect(await browser.elementByCss('body').text()).toContain(
+      'This page could not be found.'
     )
   })
 })

@@ -6,6 +6,7 @@ import {
   ACTION_SERVER_ACTION,
   ACTION_NAVIGATE,
   ACTION_RESTORE,
+  ACTION_GLOBAL_NOT_FOUND,
   type NavigateAction,
   ACTION_HMR_REFRESH,
   PrefetchKind,
@@ -216,6 +217,14 @@ function dispatchAction(
 
 let globalActionQueue: AppRouterActionQueue | null = null
 
+// Re-export from global-not-found-state.ts for backward compatibility
+export {
+  setGlobalNotFoundPath,
+  getGlobalNotFoundPath,
+  markAppAsHydrated,
+  isAppHydrated,
+} from './global-not-found-state'
+
 export function createMutableActionQueue(
   initialState: AppRouterState,
   instrumentationHooks: ClientInstrumentationHooks | null
@@ -370,6 +379,17 @@ function gesturePush(href: string, options?: NavigateOptions): void {
     )
     dispatchGestureState(forkedGestureState)
   }
+}
+
+/**
+ * Dispatches an action to render the global-not-found page without changing the URL.
+ * Used when notFound() is triggered on the client side.
+ */
+export function dispatchGlobalNotFoundAction(notFoundUrl: string) {
+  dispatchAppRouterAction({
+    type: ACTION_GLOBAL_NOT_FOUND,
+    url: notFoundUrl,
+  })
 }
 
 /**
