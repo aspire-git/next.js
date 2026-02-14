@@ -78,6 +78,7 @@ import { getDefineEnv } from '../../../build/define-env'
 import { TurbopackInternalError } from '../../../shared/lib/turbopack/internal-error'
 import { normalizePath } from '../../../lib/normalize-path'
 import {
+  INSTRUMENTATION_HOOK_FILENAME,
   JSON_CONTENT_TYPE_HEADER,
   MIDDLEWARE_FILENAME,
   PROXY_FILENAME,
@@ -390,6 +391,31 @@ async function startWatcher(
     ]
     let nestedMiddleware: string[] = []
 
+    // Check for conflicting instrumentation files before starting watch
+    const possibleInstrumentationFiles =
+      getPossibleInstrumentationHookFilenames(
+        path.join(rootDir!, '..'),
+        nextConfig.pageExtensions
+      )
+    let rootInstrumentationExists: string | undefined
+    let srcInstrumentationExists: string | undefined
+    for (const file of possibleInstrumentationFiles) {
+      if (fs.existsSync(file)) {
+        const isInSrc = file.includes(path.join(path.sep, 'src', path.sep))
+        if (isInSrc) {
+          srcInstrumentationExists = file
+        } else {
+          rootInstrumentationExists = file
+        }
+      }
+    }
+    if (rootInstrumentationExists && srcInstrumentationExists) {
+      const cwd = process.cwd()
+      throw new Error(
+        `Conflicting instrumentation files detected: "./${path.relative(cwd, rootInstrumentationExists)}" and "./${path.relative(cwd, srcInstrumentationExists)}". Please remove one of them.`
+      )
+    }
+
     const envFiles = [
       '.env.development.local',
       '.env.local',
@@ -465,6 +491,8 @@ async function startWatcher(
 
       let proxyFilePath: string | undefined
       let middlewareFilePath: string | undefined
+      let rootInstrumentationFilePath: string | undefined
+      let srcInstrumentationFilePath: string | undefined
 
       for (const fileName of sortedKnownFiles) {
         if (
@@ -484,6 +512,25 @@ async function startWatcher(
         }
         if (isAtConventionLevel && fileBaseName === PROXY_FILENAME) {
           proxyFilePath = fileName
+        }
+        if (
+          isAtConventionLevel &&
+          fileBaseName === INSTRUMENTATION_HOOK_FILENAME
+        ) {
+          const isInSrc = fileDir === path.join(dir, 'src')
+          if (isInSrc) {
+            srcInstrumentationFilePath = fileName
+          } else {
+            rootInstrumentationFilePath = fileName
+          }
+        }
+
+        if (rootInstrumentationFilePath && srcInstrumentationFilePath) {
+          const cwd = process.cwd()
+
+          throw new Error(
+            `Conflicting instrumentation files detected: "./${path.relative(cwd, rootInstrumentationFilePath)}" and "./${path.relative(cwd, srcInstrumentationFilePath)}". Please remove one of them.`
+          )
         }
 
         if (middlewareFilePath) {
