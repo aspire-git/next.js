@@ -69,6 +69,10 @@ export interface RequestStore extends CommonWorkUnitStore {
    */
   renderResumeDataCache: RenderResumeDataCache | null
 
+  /**
+   * The client-side stale time in seconds, set via export const unstable_staleTime.
+   * This is used for dynamic pages to set the x-nextjs-stale-time header.
+   */
   stale?: number
   stagedRendering?: StagedRenderingController | null
   asyncApiPromises?: AsyncApiPromises

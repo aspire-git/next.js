@@ -697,6 +697,19 @@ export async function getAppPageStaticInfo({
     )
   }
 
+  // unstable_staleTime is only supported on page segments, not layouts
+  if ('unstable_staleTime' in config && /\/layout\.[^/]+$/.test(pageFilePath)) {
+    throw new Error(
+      `\`unstable_staleTime\` is only supported in pages, but you're using it in a layout. Please remove it.`
+    )
+  }
+
+  if ('unstable_staleTime' in config && 'unstable_instant' in config) {
+    throw new Error(
+      `Page "${page}" cannot use \`unstable_staleTime\` and \`unstable_instant\` together.`
+    )
+  }
+
   return {
     type: PAGE_TYPES.APP,
     rsc,

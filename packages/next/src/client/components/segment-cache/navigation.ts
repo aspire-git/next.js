@@ -16,6 +16,7 @@ import {
 import { createHrefFromUrl } from '../router-reducer/create-href-from-url'
 import {
   EntryStatus,
+  getStaleTimeMs,
   readRouteCacheEntry,
   deprecated_requestOptimisticRouteCacheEntry,
   convertRootFlightRouterStateToRouteTree,
@@ -148,6 +149,7 @@ export function navigateToKnownRoute(
   currentRenderedSearch: string,
   currentCacheNode: CacheNode | null,
   currentFlightRouterState: FlightRouterState,
+  dynamicStaleTimeMs: number | null,
   freshnessPolicy: FreshnessPolicy,
   nextUrl: string | null,
   shouldScroll: boolean,
@@ -199,6 +201,7 @@ export function navigateToKnownRoute(
     currentFlightRouterState,
     navigationSeed.routeTree,
     navigationSeed.metadataVaryPath,
+    dynamicStaleTimeMs,
     freshnessPolicy,
     navigationSeed.data,
     navigationSeed.head,
@@ -252,6 +255,7 @@ function navigateUsingPrefetchedRouteTree(
   const routeTree = route.tree
   const canonicalUrl = route.canonicalUrl + url.hash
   const renderedSearch = route.renderedSearch
+  const dynamicStaleTimeMs = null
   const prefetchSeed: NavigationSeed = {
     renderedSearch,
     routeTree,
@@ -269,6 +273,7 @@ function navigateUsingPrefetchedRouteTree(
     currentRenderedSearch,
     currentCacheNode,
     currentFlightRouterState,
+    dynamicStaleTimeMs,
     freshnessPolicy,
     nextUrl,
     shouldScroll,
@@ -370,6 +375,7 @@ async function navigateToUnknownRoute(
     canonicalUrl,
     renderedSearch,
     couldBeIntercepted,
+    staleTime,
     supportsPerSegmentPrefetching,
     staticStageResponse,
     responseHeaders,
@@ -391,6 +397,10 @@ async function navigateToUnknownRoute(
   // discoverKnownRoute. The hasDynamicRewrite param is only set to true when
   // retrying after a tree mismatch (see dispatchRetryDueToTreeMismatch).
   const metadataVaryPath = navigationSeed.metadataVaryPath
+  const dynamicStaleTimeMs =
+    !isNaN(staleTime) && staleTime >= 0
+      ? getStaleTimeMs(staleTime / 1000)
+      : null
   if (metadataVaryPath !== null) {
     const fulfilledRoute = discoverKnownRoute(
       now,
@@ -404,6 +414,9 @@ async function navigateToUnknownRoute(
       supportsPerSegmentPrefetching,
       false // hasDynamicRewrite - not a retry, rewrite detection happens during traversal
     )
+    if (dynamicStaleTimeMs !== null) {
+      fulfilledRoute.staleAt = now + dynamicStaleTimeMs
+    }
 
     // Write the static stage of the response into the segment cache so
     // that subsequent navigations can serve cached static segments instantly.
@@ -436,6 +449,7 @@ async function navigateToUnknownRoute(
     currentRenderedSearch,
     currentCacheNode,
     currentFlightRouterState,
+    dynamicStaleTimeMs,
     freshnessPolicy,
     nextUrl,
     shouldScroll,

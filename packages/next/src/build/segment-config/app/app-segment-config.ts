@@ -150,6 +150,12 @@ const AppSegmentConfigSchema = z.object({
    * The maximum duration for the page in seconds.
    */
   maxDuration: z.number().int().nonnegative().optional(),
+
+  /**
+   * The client-side stale time for the router cache in seconds.
+   * Can only be set on page segments.
+   */
+  unstable_staleTime: z.number().int().nonnegative().optional(),
 })
 
 /**
@@ -177,6 +183,11 @@ export function parseAppSegmentConfig(
             return {
               // @TODO replace this link with a link to the docs when they are written
               message: `Invalid unstable_instant value ${JSON.stringify(ctx.data)} on "${route}", must be an object with \`prefetch: "static"\` or \`prefetch: "runtime"\`, or \`false\`. Read more at https://nextjs.org/docs/messages/invalid-instant-configuration`,
+            }
+          }
+          case 'unstable_staleTime': {
+            return {
+              message: `Invalid unstable_staleTime value ${JSON.stringify(ctx.data)} on "${route}", must be a non-negative integer (seconds)`,
             }
           }
           default:
@@ -247,6 +258,12 @@ export type AppSegmentConfig = {
    * The maximum duration for the page in seconds.
    */
   maxDuration?: number
+
+  /**
+   * The client-side stale time for the router cache in seconds.
+   * Can only be set on page segments.
+   */
+  unstable_staleTime?: number
 }
 
 /**

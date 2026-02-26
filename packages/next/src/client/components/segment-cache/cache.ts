@@ -242,6 +242,8 @@ type SegmentCacheEntryShared = {
   size: number
   staleAt: number
   version: number
+  // True when staleAt came from an explicit stale-time value sent by server.
+  hasExplicitStaleTime: boolean
 }
 
 export type EmptySegmentCacheEntry = SegmentCacheEntryShared & {
@@ -902,6 +904,7 @@ export function createDetachedSegmentCacheEntry(
     size: 0,
     staleAt,
     version: 0,
+    hasExplicitStaleTime: false,
   }
   return emptyEntry
 }
@@ -1135,12 +1138,14 @@ function fulfillSegmentCacheEntry(
   segmentCacheEntry: PendingSegmentCacheEntry,
   rsc: React.ReactNode,
   staleAt: number,
-  isPartial: boolean
+  isPartial: boolean,
+  hasExplicitStaleTime: boolean = false
 ): FulfilledSegmentCacheEntry {
   const fulfilledEntry: FulfilledSegmentCacheEntry = segmentCacheEntry as any
   fulfilledEntry.status = EntryStatus.Fulfilled
   fulfilledEntry.rsc = rsc
   fulfilledEntry.staleAt = staleAt
+  fulfilledEntry.hasExplicitStaleTime = hasExplicitStaleTime
   fulfilledEntry.isPartial = isPartial
   // Resolve any listeners that were waiting for this data.
   if (segmentCacheEntry.promise !== null) {
@@ -2105,7 +2110,7 @@ export async function fetchSegmentPrefetchesUsingDynamicRequest(
         : null
 
     const now = Date.now()
-    const staleAt = await getStaleAt(now, serverData, response)
+    const staleAtInfo = await getStaleAt(now, serverData, response)
 
     // Aside from writing the data into the cache, this function also returns
     // the entries that were fulfilled, so we can streamingly update their sizes
@@ -2117,7 +2122,8 @@ export async function fetchSegmentPrefetchesUsingDynamicRequest(
       serverData,
       isResponsePartial,
       headVaryParams,
-      staleAt,
+      staleAtInfo.staleAt,
+      staleAtInfo.hasExplicitStaleTime,
       route,
       spawnedEntries
     )
@@ -2204,6 +2210,14 @@ function writeDynamicTreeResponseIntoCache(
     false // hasDynamicRewrite
   )
 
+  const staleAtInfo = getStaleAtFromHeader(now, response)
+  if (staleAtInfo.hasExplicitStaleTime) {
+    // Keep route-tree freshness aligned with explicit page stale times so
+    // known-route navigations can reuse cached data until the explicit
+    // threshold elapses.
+    fulfilledEntry.staleAt = staleAtInfo.staleAt
+  }
+
   // If the server sent segment data as part of the response, we should write
   // it into the cache to prevent a second, redundant prefetch request.
   //
@@ -2220,7 +2234,8 @@ function writeDynamicTreeResponseIntoCache(
     serverData,
     isResponsePartial,
     headVaryParams,
-    getStaleAtFromHeader(now, response),
+    staleAtInfo.staleAt,
+    staleAtInfo.hasExplicitStaleTime,
     fulfilledEntry,
     null
   )
@@ -2253,6 +2268,7 @@ export function writeDynamicRenderResponseIntoCache(
   isResponsePartial: boolean,
   headVaryParams: VaryParams | null,
   staleAt: number,
+  hasExplicitStaleTime: boolean,
   route: FulfilledRouteCacheEntry,
   spawnedEntries: Map<SegmentRequestKey, PendingSegmentCacheEntry> | null
 ): Array<FulfilledSegmentCacheEntry> | null {
@@ -2304,6 +2320,7 @@ export function writeDynamicRenderResponseIntoCache(
         fetchStrategy,
         tree,
         staleAt,
+        hasExplicitStaleTime,
         seedData,
         isResponsePartial,
         spawnedEntries
@@ -2319,6 +2336,7 @@ export function writeDynamicRenderResponseIntoCache(
         head,
         flightData.isHeadPartial,
         staleAt,
+        hasExplicitStaleTime,
         headVaryParams,
         route.metadata,
         spawnedEntries
@@ -2352,6 +2370,7 @@ function writeSeedDataIntoCache(
     | FetchStrategy.Full,
   tree: RouteTree,
   staleAt: number,
+  hasExplicitStaleTime: boolean,
   seedData: CacheNodeSeedData,
   isResponsePartial: boolean,
   entriesOwnedByCurrentTask: Map<
@@ -2375,6 +2394,7 @@ function writeSeedDataIntoCache(
     rsc,
     isPartial,
     staleAt,
+    hasExplicitStaleTime,
     varyParams,
     tree,
     entriesOwnedByCurrentTask
@@ -2394,6 +2414,7 @@ function writeSeedDataIntoCache(
           fetchStrategy,
           childTree,
           staleAt,
+          hasExplicitStaleTime,
           childSeedData,
           isResponsePartial,
           entriesOwnedByCurrentTask
@@ -2413,6 +2434,7 @@ function fulfillEntrySpawnedByRuntimePrefetch(
   rsc: React.ReactNode,
   isPartial: boolean,
   staleAt: number,
+  hasExplicitStaleTime: boolean,
   segmentVaryParams: Set<string> | null,
   tree: RouteTree,
   entriesOwnedByCurrentTask: Map<
@@ -2432,7 +2454,8 @@ function fulfillEntrySpawnedByRuntimePrefetch(
       ownedEntry,
       rsc,
       staleAt,
-      isPartial
+      isPartial,
+      hasExplicitStaleTime
     )
     // Re-key the entry based on which params the segment actually depends on.
     if (process.env.__NEXT_VARY_PARAMS && segmentVaryParams !== null) {
@@ -2462,7 +2485,8 @@ function fulfillEntrySpawnedByRuntimePrefetch(
         upgradeToPendingSegment(newEntry, fetchStrategy),
         rsc,
         staleAt,
-        isPartial
+        isPartial,
+        hasExplicitStaleTime
       )
       // Re-key the entry based on which params the segment actually depends on.
       if (process.env.__NEXT_VARY_PARAMS && segmentVaryParams !== null) {
@@ -2488,7 +2512,8 @@ function fulfillEntrySpawnedByRuntimePrefetch(
         ),
         rsc,
         staleAt,
-        isPartial
+        isPartial,
+        hasExplicitStaleTime
       )
       // Use the fulfilled vary path if available, otherwise fall back to
       // the request vary path.
@@ -2635,27 +2660,37 @@ function addInstantPrefetchHeaderIfLocked(
   }
 }
 
+type StaleAtInfo = {
+  staleAt: number
+  hasExplicitStaleTime: boolean
+}
+
 function getStaleAtFromHeader(
   now: number,
   response: RSCResponse<unknown>
-): number {
-  const staleTimeSeconds = parseInt(
-    response.headers.get(NEXT_ROUTER_STALE_TIME_HEADER) ?? '',
-    10
-  )
+): StaleAtInfo {
+  const staleTimeHeader = response.headers.get(NEXT_ROUTER_STALE_TIME_HEADER)
+  const staleTimeSeconds = parseInt(staleTimeHeader ?? '', 10)
+  const hasExplicitStaleTime =
+    staleTimeHeader !== null && !isNaN(staleTimeSeconds)
 
-  const staleTimeMs = !isNaN(staleTimeSeconds)
+  const staleTimeMs = hasExplicitStaleTime
     ? getStaleTimeMs(staleTimeSeconds)
     : STATIC_STALETIME_MS
 
-  return now + staleTimeMs
+  return {
+    staleAt: now + staleTimeMs,
+    hasExplicitStaleTime,
+  }
 }
 
 async function getStaleAt(
   now: number,
   serverData: NavigationFlightResponse,
   response?: RSCResponse<unknown>
-): Promise<number> {
+): Promise<StaleAtInfo> {
+  const staleAtFromHeader =
+    response !== undefined ? getStaleAtFromHeader(now, response) : null
   if (serverData.s !== undefined) {
     // Iterate the async iterable and take the last yielded value. The server
     // yields updated staleTime values during the render; the last one is the
@@ -2673,19 +2708,29 @@ async function getStaleAt(
     }
 
     if (staleTimeSeconds !== undefined) {
+      if (staleAtFromHeader?.hasExplicitStaleTime) {
+        return staleAtFromHeader
+      }
+
       const staleTimeMs = isNaN(staleTimeSeconds)
         ? STATIC_STALETIME_MS
         : getStaleTimeMs(staleTimeSeconds)
 
-      return now + staleTimeMs
+      return {
+        staleAt: now + staleTimeMs,
+        hasExplicitStaleTime: false,
+      }
     }
   }
 
-  if (response !== undefined) {
-    return getStaleAtFromHeader(now, response)
+  if (staleAtFromHeader !== null) {
+    return staleAtFromHeader
   }
 
-  return now + STATIC_STALETIME_MS
+  return {
+    staleAt: now + STATIC_STALETIME_MS,
+    hasExplicitStaleTime: false,
+  }
 }
 
 type ProcessedStaticStageResponse = {
@@ -2704,7 +2749,7 @@ export async function processStaticStageResponse(
   staticStageResponse: Promise<NavigationFlightResponse>
 ): Promise<ProcessedStaticStageResponse> {
   const serverData = await staticStageResponse
-  const staleAt = await getStaleAt(now, serverData)
+  const staleAt = (await getStaleAt(now, serverData)).staleAt
 
   const headVaryParams =
     serverData.h !== null ? readVaryParams(serverData.h) : null
@@ -2740,6 +2785,7 @@ export function writeStaticStageResponseIntoCache(
     isResponsePartial,
     headVaryParams,
     staleAt,
+    false, // hasExplicitStaleTime - static stage response has no stale header override
     route,
     null // spawnedEntries — no pre-created entries; will create or upsert
   )

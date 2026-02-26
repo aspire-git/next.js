@@ -51,7 +51,6 @@ import {
   writeToBFCache,
   writeHeadToBFCache,
 } from '../segment-cache/bfcache'
-import { DYNAMIC_STALETIME_MS } from './reducers/navigate-reducer'
 
 // This is yet another tree type that is used to track pending promises that
 // need to be fulfilled once the dynamic data is received. The terminal nodes of
@@ -136,6 +135,7 @@ export function createInitialCacheNodeForHydration(
     navigatedAt,
     initialTree,
     null,
+    null,
     FreshnessPolicy.Hydration,
     seedData,
     seedHead,
@@ -184,6 +184,7 @@ export function startPPRNavigation(
   oldRouterState: FlightRouterState,
   newRouteTree: RouteTree,
   newMetadataVaryPath: PageVaryPath | null,
+  dynamicStaleTimeMs: number | null,
   freshness: FreshnessPolicy,
   seedData: CacheNodeSeedData | null,
   seedHead: HeadData | null,
@@ -204,6 +205,7 @@ export function startPPRNavigation(
     oldRouterState,
     newRouteTree,
     newMetadataVaryPath,
+    dynamicStaleTimeMs,
     freshness,
     didFindRootLayout,
     seedData,
@@ -225,6 +227,7 @@ function updateCacheNodeOnNavigation(
   oldRouterState: FlightRouterState,
   newRouteTree: RouteTree,
   newMetadataVaryPath: PageVaryPath | null,
+  dynamicStaleTimeMs: number | null,
   freshness: FreshnessPolicy,
   didFindRootLayout: boolean,
   seedData: CacheNodeSeedData | null,
@@ -291,6 +294,7 @@ function updateCacheNodeOnNavigation(
       navigatedAt,
       newRouteTree,
       newMetadataVaryPath,
+      dynamicStaleTimeMs,
       freshness,
       seedData,
       seedHead,
@@ -375,6 +379,7 @@ function updateCacheNodeOnNavigation(
       seedRsc,
       newMetadataVaryPath,
       seedHead,
+      dynamicStaleTimeMs,
       freshness
     )
     newCacheNode = result.cacheNode
@@ -492,6 +497,7 @@ function updateCacheNodeOnNavigation(
         oldRouterStateChild,
         newRouteTreeChild,
         newMetadataVaryPath,
+        dynamicStaleTimeMs,
         freshness,
         childDidFindRootLayout,
         seedDataChild ?? null,
@@ -565,6 +571,7 @@ function createCacheNodeOnNavigation(
   navigatedAt: number,
   newRouteTree: RouteTree,
   newMetadataVaryPath: PageVaryPath | null,
+  dynamicStaleTimeMs: number | null,
   freshness: FreshnessPolicy,
   seedData: CacheNodeSeedData | null,
   seedHead: HeadData | null,
@@ -618,6 +625,7 @@ function createCacheNodeOnNavigation(
     seedRsc,
     newMetadataVaryPath,
     seedHead,
+    dynamicStaleTimeMs,
     freshness
   )
   const newCacheNode = result.cacheNode
@@ -646,6 +654,7 @@ function createCacheNodeOnNavigation(
         navigatedAt,
         newRouteTreeChild,
         newMetadataVaryPath,
+        dynamicStaleTimeMs,
         freshness,
         seedDataChild ?? null,
         seedHead,
@@ -869,6 +878,7 @@ function createCacheNodeForSegment(
   seedRsc: React.ReactNode | null,
   metadataVaryPath: PageVaryPath | null,
   seedHead: HeadData | null,
+  dynamicStaleTimeMs: number | null,
   freshness: FreshnessPolicy
 ): { cacheNode: CacheNode; needsDynamicRequest: boolean } {
   // Construct a new CacheNode using data from the BFCache, the client's
@@ -897,24 +907,22 @@ function createCacheNodeForSegment(
       // with Cache Components, but it's supported for backwards compatibility.
       // Use cacheLife instead.)
 
-      // This outer check isn't semantically necessary; even if the configured
-      // stale time is 0, the bfcache will return null, because any entry would
-      // have immediately expired. Just an optimization.
-      if (DYNAMIC_STALETIME_MS > 0) {
-        const bfcacheEntry = readFromBFCacheDuringRegularNavigation(
-          now,
-          tree.varyPath
-        )
-        if (bfcacheEntry !== null) {
-          return {
-            cacheNode: createCacheNode(
-              bfcacheEntry.rsc,
-              bfcacheEntry.prefetchRsc,
-              bfcacheEntry.head,
-              bfcacheEntry.prefetchHead
-            ),
-            needsDynamicRequest: false,
-          }
+      // We intentionally always consult the BFCache. Even when the global
+      // dynamic stale time is 0, entries can still have an explicit stale
+      // time from page-level unstable_staleTime.
+      const bfcacheEntry = readFromBFCacheDuringRegularNavigation(
+        now,
+        tree.varyPath
+      )
+      if (bfcacheEntry !== null) {
+        return {
+          cacheNode: createCacheNode(
+            bfcacheEntry.rsc,
+            bfcacheEntry.prefetchRsc,
+            bfcacheEntry.head,
+            bfcacheEntry.prefetchHead
+          ),
+          needsDynamicRequest: false,
         }
       }
       break
@@ -989,6 +997,8 @@ function createCacheNodeForSegment(
 
   let cachedRsc: React.ReactNode | null = null
   let isCachedRscPartial: boolean = true
+  let bfcacheStaleAt: number | undefined
+  let pendingBFCacheStaleAt: Promise<number | undefined> | null = null
 
   const segmentEntry = readSegmentCacheEntry(now, tree.varyPath)
   if (segmentEntry !== null) {
@@ -997,6 +1007,9 @@ function createCacheNodeForSegment(
         // Happy path: a cache hit
         cachedRsc = segmentEntry.rsc
         isCachedRscPartial = segmentEntry.isPartial
+        if (segmentEntry.hasExplicitStaleTime) {
+          bfcacheStaleAt = segmentEntry.staleAt
+        }
         break
       }
       case EntryStatus.Pending: {
@@ -1006,6 +1019,11 @@ function createCacheNodeForSegment(
         const promiseForFulfilledEntry = waitForSegmentCacheEntry(segmentEntry)
         cachedRsc = promiseForFulfilledEntry.then((entry) =>
           entry !== null ? entry.rsc : null
+        )
+        pendingBFCacheStaleAt = promiseForFulfilledEntry.then((entry) =>
+          entry !== null && entry.hasExplicitStaleTime
+            ? entry.staleAt
+            : undefined
         )
         // Because the request is still pending, we typically don't know yet
         // whether the response will be partial. We shouldn't skip this segment
@@ -1167,9 +1185,39 @@ function createCacheNodeForSegment(
   // Skip BFCache writes for optimistic navigations since they are transient
   // and will be replaced by the canonical navigation.
   if (freshness !== FreshnessPolicy.Gesture) {
-    writeToBFCache(now, tree.varyPath, rsc, prefetchRsc, head, prefetchHead)
+    const initialBFCacheStaleAt =
+      dynamicStaleTimeMs !== null ? now + dynamicStaleTimeMs : bfcacheStaleAt
+    const bfcacheEntry = writeToBFCache(
+      now,
+      tree.varyPath,
+      rsc,
+      prefetchRsc,
+      head,
+      prefetchHead,
+      initialBFCacheStaleAt
+    )
+    if (pendingBFCacheStaleAt !== null) {
+      void pendingBFCacheStaleAt.then((staleAt) => {
+        if (staleAt !== undefined) {
+          bfcacheEntry.staleAt = staleAt
+        }
+      })
+    }
     if (isPage && metadataVaryPath !== null) {
-      writeHeadToBFCache(now, metadataVaryPath, head, prefetchHead)
+      const headBFCacheEntry = writeHeadToBFCache(
+        now,
+        metadataVaryPath,
+        head,
+        prefetchHead,
+        initialBFCacheStaleAt
+      )
+      if (pendingBFCacheStaleAt !== null) {
+        void pendingBFCacheStaleAt.then((staleAt) => {
+          if (staleAt !== undefined) {
+            headBFCacheEntry.staleAt = staleAt
+          }
+        })
+      }
     }
   }
 

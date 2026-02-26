@@ -11,15 +11,16 @@ description: Learn about how to configure options for Next.js route segments.
 
 The Route Segment options allows you to configure the behavior of a [Page](/docs/app/api-reference/file-conventions/layout), [Layout](/docs/app/api-reference/file-conventions/layout), or [Route Handler](/docs/app/api-reference/file-conventions/route) by directly exporting the following variables:
 
-| Option                                | Type                                                                                                                      | Default                    |
-| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- | -------------------------- |
-| [`dynamic`](#dynamic)                 | `'auto' \| 'force-dynamic' \| 'error' \| 'force-static'`                                                                  | `'auto'`                   |
-| [`dynamicParams`](#dynamicparams)     | `boolean`                                                                                                                 | `true`                     |
-| [`revalidate`](#revalidate)           | `false \| 0 \| number`                                                                                                    | `false`                    |
-| [`fetchCache`](#fetchcache)           | `'auto' \| 'default-cache' \| 'only-cache' \| 'force-cache' \| 'force-no-store' \| 'default-no-store' \| 'only-no-store'` | `'auto'`                   |
-| [`runtime`](#runtime)                 | `'nodejs' \| 'edge'`                                                                                                      | `'nodejs'`                 |
-| [`preferredRegion`](#preferredregion) | `'auto' \| 'global' \| 'home' \| string \| string[]`                                                                      | `'auto'`                   |
-| [`maxDuration`](#maxduration)         | `number`                                                                                                                  | Set by deployment platform |
+| Option                                      | Type                                                                                                                      | Default                    |
+| ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- | -------------------------- |
+| [`dynamic`](#dynamic)                       | `'auto' \| 'force-dynamic' \| 'error' \| 'force-static'`                                                                  | `'auto'`                   |
+| [`dynamicParams`](#dynamicparams)           | `boolean`                                                                                                                 | `true`                     |
+| [`revalidate`](#revalidate)                 | `false \| 0 \| number`                                                                                                    | `false`                    |
+| [`fetchCache`](#fetchcache)                 | `'auto' \| 'default-cache' \| 'only-cache' \| 'force-cache' \| 'force-no-store' \| 'default-no-store' \| 'only-no-store'` | `'auto'`                   |
+| [`runtime`](#runtime)                       | `'nodejs' \| 'edge'`                                                                                                      | `'nodejs'`                 |
+| [`preferredRegion`](#preferredregion)       | `'auto' \| 'global' \| 'home' \| string \| string[]`                                                                      | `'auto'`                   |
+| [`maxDuration`](#maxduration)               | `number`                                                                                                                  | Set by deployment platform |
+| [`unstable_staleTime`](#unstable_staletime) | `number`                                                                                                                  | (from global config)       |
 
 ## Options
 
@@ -201,6 +202,26 @@ export const maxDuration = 5
 > **Good to know**:
 >
 > - If using [Server Actions](/docs/app/getting-started/updating-data), set the `maxDuration` at the page level to change the default timeout of all Server Actions used on the page.
+
+### `unstable_staleTime`
+
+Set the client-side router cache staleness time for a page. This controls how long prefetched data remains fresh before the client refetches it. This option is only supported on page segments, not layouts.
+
+```tsx filename="page.tsx" switcher
+export const unstable_staleTime = 300 // 5 minutes in seconds
+```
+
+```js filename="page.js" switcher
+export const unstable_staleTime = 300 // 5 minutes in seconds
+```
+
+- **`number`**: Time in seconds before prefetched data becomes stale on the client.
+
+> **Good to know:**
+>
+> - This overrides the global [`experimental.staleTimes.static`](/docs/app/api-reference/config/next-config-js/staleTimes) or `experimental.staleTimes.dynamic` configuration for the specific route.
+> - Setting `unstable_staleTime = 0` causes the client to refetch on every navigation.
+> - For more granular caching control, consider using [Cache Components](/docs/app/getting-started/cache-components) with [`cacheLife`](/docs/app/api-reference/functions/cacheLife) which provides finer-grained control over cache behavior.
 
 ### `generateStaticParams`
 
