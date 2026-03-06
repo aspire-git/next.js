@@ -793,11 +793,20 @@ export type InstantValidationState = {
   validationPreventingErrors: Array<Error>
   thrownErrorsOutsideBoundary: Array<unknown>
   createInstantStack: (() => Error) | null
+  isStaticShellValidation: boolean
+  allowEmptyStaticShell: boolean
+  hasSuspenseAboveBody: boolean
 }
 
-export function createInstantValidationState(
+export function createInstantValidationState({
+  createInstantStack,
+  isStaticShellValidation,
+  allowEmptyStaticShell,
+}: {
   createInstantStack: (() => Error) | null
-): InstantValidationState {
+  isStaticShellValidation: boolean
+  allowEmptyStaticShell: boolean
+}): InstantValidationState {
   return {
     hasDynamicMetadata: false,
     hasAllowedClientDynamicAboveBoundary: false,
@@ -808,6 +817,9 @@ export function createInstantValidationState(
     validationPreventingErrors: [],
     thrownErrorsOutsideBoundary: [],
     createInstantStack,
+    isStaticShellValidation,
+    allowEmptyStaticShell,
+    hasSuspenseAboveBody: false,
   }
 }
 
@@ -819,6 +831,84 @@ export function trackDynamicHoleInNavigation(
   kind: DynamicHoleKind,
   boundaryState: ValidationBoundaryTracking
 ) {
+  // Static shell validation-specific checks: when validating the static shell
+  // via instant validation, the entire tree is "new" (navigationParent = null),
+  // so there's no concept of shared parent vs new segment. All dynamic access
+  // is evaluated against Suspense boundaries only, not validation boundaries.
+  if (dynamicValidation.isStaticShellValidation) {
+    if (hasOutletRegex.test(componentStack)) {
+      // We don't need to track that this is dynamic. It is only so when something else is also dynamic.
+      return
+    }
+    if (hasMetadataRegex.test(componentStack)) {
+      const usageDescription =
+        kind === DynamicHoleKind.Runtime
+          ? `Runtime data such as \`cookies()\`, \`headers()\`, \`params\`, or \`searchParams\` was accessed inside \`generateMetadata\` or you have file-based metadata such as icons that depend on dynamic params segments.`
+          : `Uncached data or \`connection()\` was accessed inside \`generateMetadata\`.`
+      const message = `Route "${workStore.route}": ${usageDescription} Except for this instance, the page would have been entirely prerenderable which may have been the intended behavior. See more info here: https://nextjs.org/docs/messages/next-prerender-dynamic-metadata`
+      const error = addErrorContext(
+        new Error(message),
+        componentStack,
+        dynamicValidation.createInstantStack
+      )
+      dynamicValidation.dynamicMetadata = error
+      return
+    }
+    if (hasViewportRegex.test(componentStack)) {
+      const usageDescription =
+        kind === DynamicHoleKind.Runtime
+          ? `Runtime data such as \`cookies()\`, \`headers()\`, \`params\`, or \`searchParams\` was accessed inside \`generateViewport\`.`
+          : `Uncached data or \`connection()\` was accessed inside \`generateViewport\`.`
+      const message = `Route "${workStore.route}": ${usageDescription} This delays the entire page from rendering, resulting in a slow user experience. Learn more: https://nextjs.org/docs/messages/next-prerender-dynamic-viewport`
+      const error = addErrorContext(
+        new Error(message),
+        componentStack,
+        dynamicValidation.createInstantStack
+      )
+      dynamicValidation.dynamicErrors.push(error)
+      return
+    }
+    if (
+      hasSuspenseBeforeRootLayoutWithoutBodyOrImplicitBodyRegex.test(
+        componentStack
+      )
+    ) {
+      dynamicValidation.hasAllowedDynamic = true
+      dynamicValidation.hasSuspenseAboveBody = true
+      return
+    }
+    if (hasSuspenseRegex.test(componentStack)) {
+      dynamicValidation.hasAllowedDynamic = true
+      return
+    }
+    // No Suspense found. In static shell validation, this is a blocking error.
+    // Check for sync IO (Date.now, Math.random, etc.) which sets a specific
+    // error on the dynamic tracking state.
+    if (clientDynamic.syncDynamicErrorWithStack) {
+      const syncError = clientDynamic.syncDynamicErrorWithStack
+      if (
+        dynamicValidation.createInstantStack !== null &&
+        syncError.cause === undefined
+      ) {
+        syncError.cause = dynamicValidation.createInstantStack()
+      }
+      dynamicValidation.dynamicErrors.push(syncError)
+      return
+    }
+    const usageDescription =
+      kind === DynamicHoleKind.Runtime
+        ? `Runtime data such as \`cookies()\`, \`headers()\`, \`params\`, or \`searchParams\` was accessed outside of \`<Suspense>\`.`
+        : `Uncached data or \`connection()\` was accessed outside of \`<Suspense>\`.`
+    const message = `Route "${workStore.route}": ${usageDescription} This delays the entire page from rendering, resulting in a slow user experience. Learn more: https://nextjs.org/docs/messages/blocking-route`
+    const error = addErrorContext(
+      new Error(message),
+      componentStack,
+      dynamicValidation.createInstantStack
+    )
+    dynamicValidation.dynamicErrors.push(error)
+    return
+  }
+
   if (hasOutletRegex.test(componentStack)) {
     // We don't need to track that this is dynamic. It is only so when something else is also dynamic.
     return

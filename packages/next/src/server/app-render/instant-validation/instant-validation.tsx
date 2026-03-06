@@ -769,12 +769,13 @@ export async function createCombinedPayload(
   validationRouteTree: RouteTree,
   /**
    * The innermost segment that is shared. Anything below will be in the new subtree.
+   * When `null`, the entire tree is new to be used for the static shell validation.
    *
    * TODO(instant-validation):
    * this is too limited, and cannot support multiple parallel slots
    * being in the new subtree at once.
    * */
-  navigationParent: SegmentPath,
+  navigationParent: SegmentPath | null,
   releaseSignal: AbortSignal,
   boundaryState: ValidationBoundaryTracking,
   clientReferenceManifest: ClientReferenceManifest,
@@ -782,20 +783,33 @@ export async function createCombinedPayload(
   /** Only used when retrying a failed validation to see what caused a dynamic hole. */
   useRuntimeStageForPartialSegments: boolean,
   /** mutable out-param - Which stages are actually used in the resulting payload */
-  usedSegmentKinds: Set<SegmentStage>
+  usedSegmentKinds: Set<SegmentStage>,
+  /** When true, this is a static shell validation pass: ignore per-segment `prefetch: 'runtime'`
+   * configs and use Static stage uniformly for all segments. */
+  isStaticShellValidation: boolean
 ): Promise<InitialRSCPayload> {
   const { flightRouterState } = getRootDataFromPayload(initialRSCPayload)
-  const combinedSeedData = await createValidationSeedData(
-    cache,
-    validationRouteTree,
-    navigationParent,
-    releaseSignal,
-    boundaryState,
-    clientReferenceManifest,
-    stageEndTimes,
-    useRuntimeStageForPartialSegments,
-    usedSegmentKinds
-  )
+  const combinedSeedData = isStaticShellValidation
+    ? await createStaticShellValidationSeedData(
+        cache,
+        validationRouteTree,
+        releaseSignal,
+        clientReferenceManifest,
+        stageEndTimes,
+        useRuntimeStageForPartialSegments,
+        usedSegmentKinds
+      )
+    : await createValidationSeedData(
+        cache,
+        validationRouteTree,
+        navigationParent,
+        releaseSignal,
+        boundaryState,
+        clientReferenceManifest,
+        stageEndTimes,
+        useRuntimeStageForPartialSegments,
+        usedSegmentKinds
+      )
 
   // If we did a runtime prefetch for this navigation, then we'd get a runtime-stage head.
   // Otherwise, we'd only have the `/_head` segment prefetch which is static.
@@ -846,7 +860,7 @@ function getRootDataFromPayload(initialRSCPayload: InitialRSCPayload) {
 function createValidationSeedData(
   cache: SegmentCache,
   rootRouteTree: RouteTree,
-  navigationParent: SegmentPath,
+  navigationParent: SegmentPath | null,
   releaseSignal: AbortSignal,
   boundaryState: ValidationBoundaryTracking,
   clientReferenceManifest: ClientReferenceManifest,
@@ -990,6 +1004,60 @@ function createValidationSeedData(
     // Root layouts are always shared. Navigating to a new root layout is an MPA navigation.
     { kind: 'shared-tree' }
   )
+}
+
+function createStaticShellValidationSeedData(
+  cache: SegmentCache,
+  rootRouteTree: RouteTree,
+  releaseSignal: AbortSignal,
+  clientReferenceManifest: ClientReferenceManifest,
+  stageEndTimes: StageEndTimes,
+  useRuntimeStageForPartialSegments: boolean,
+  usedSegmentKinds: Set<SegmentStage>
+): Promise<CacheNodeSeedData> {
+  async function createSeedDataFromValidationTreeImpl(routeTree: RouteTree) {
+    const { path, slots } = routeTree
+
+    // Static shell validation checks what the initial page load looks like,
+    // before any prefetches have happened. Per-segment `prefetch: 'runtime'`
+    // configs don't apply here — all segments use the same stage uniformly.
+    //
+    // If the initial validation failed, we retry the render and use the runtime stage
+    // for static segments. This lets us discriminate runtime and dynamic holes.
+    const stage: SegmentStage = useRuntimeStageForPartialSegments
+      ? RenderStage.Runtime
+      : RenderStage.Static
+
+    debug?.(`    ${path || '/'} - ${RenderStage[stage]}`)
+    const segmentCacheItem = cache.segments.get(path)
+    if (!segmentCacheItem) {
+      throw new InvariantError(`Missing segment data: ${path}`)
+    }
+
+    // TODO: for runtime-only validations, empty segments can throw this off
+    // and make us retry even though there's no *real* static segments in the tree
+    usedSegmentKinds.add(stage)
+
+    let segmentData = await deserializeFromChunks<SegmentData>(
+      segmentCacheItem.chunks[stage],
+      segmentCacheItem.chunks[RenderStage.Dynamic],
+      segmentCacheItem.debugChunks,
+      releaseSignal,
+      clientReferenceManifest,
+      { startTime: undefined, endTime: stageEndTimes[stage] }
+    )
+
+    const slotsSeedData: CacheNodeSeedDataSlots = {}
+    if (slots) {
+      for (const parallelRouteKey in slots) {
+        slotsSeedData[parallelRouteKey] =
+          await createSeedDataFromValidationTreeImpl(slots[parallelRouteKey])
+      }
+    }
+    return getCacheNodeSeedDataFromSegment(segmentData, slotsSeedData)
+  }
+
+  return createSeedDataFromValidationTreeImpl(rootRouteTree)
 }
 
 async function createValidationHead(
