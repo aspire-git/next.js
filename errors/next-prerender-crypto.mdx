@@ -12,6 +12,8 @@ If the random crypto value is appropriate to be prerendered and prefetched consi
 
 If the random crypto value is intended to be generated on every user request consider whether an async API exists that achieves the same result. If not consider whether you can move the random crypto value generation later, behind other existing uncached data or Request data access. If there is no way to do this you can always precede the random crypto value generation with Request data access by using `await connection()`.
 
+> **Note**: Any content that is not wrapped in a `<Suspense>` boundary must be cacheable or static. This includes Suspense fallbacks themselves — a fallback that calls `crypto.randomUUID()` will trigger this error unless there is another `<Suspense>` boundary above it. Use cached values or wrap the component in `<Suspense>` to fix it.
+
 ### Cache the token value
 
 If you are generating a token to talk to a database that itself should be cached move the token generation inside the `"use cache"`.
@@ -25,7 +27,7 @@ async function getCachedData(token: string) {
 }
 
 export default async function Page() {
-  const token = crypto.getRandomUUID()
+  const token = crypto.randomUUID()
   const data = await getCachedData(token);
   return ...
 }
@@ -36,7 +38,7 @@ After:
 ```jsx filename="app/page.js"
 async function getCachedData() {
   "use cache"
-  const token = crypto.getRandomUUID()
+  const token = crypto.randomUUID()
   return db.query(token, ...)
 }
 
