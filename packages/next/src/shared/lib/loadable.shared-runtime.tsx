@@ -138,6 +138,9 @@ function createLoadableComponent(loadFn: any, options: any) {
 
     return React.useMemo(() => {
       if (state.loading || state.error) {
+        if (!opts.loading) {
+          return null
+        }
         return React.createElement(opts.loading, {
           isLoading: state.loading,
           pastDelay: state.pastDelay,

@@ -48,8 +48,10 @@ function Loadable(options: LoadableOptions) {
       <Loading isLoading={true} pastDelay={true} error={null} />
     ) : null
 
-    // If it's non-SSR or provided a loading component, wrap it in a suspense boundary
-    const hasSuspenseBoundary = !opts.ssr || !!opts.loading
+    // Only wrap in a Suspense boundary when a loading component is explicitly provided.
+    // When no loading component is given, use Fragment to allow parent Suspense
+    // boundaries to handle the loading state properly.
+    const hasSuspenseBoundary = !!opts.loading
     const Wrap = hasSuspenseBoundary ? Suspense : Fragment
     const wrapProps = hasSuspenseBoundary ? { fallback: fallbackElement } : {}
     const children = opts.ssr ? (
