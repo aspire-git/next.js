@@ -10,11 +10,11 @@ related:
     - app/api-reference/config/next-config-js/cacheComponents
 ---
 
-When [Cache Components](/docs/app/api-reference/config/next-config-js/cacheComponents) is enabled, route segment configs like `dynamic`, `revalidate`, and `fetchCache` are replaced by [`use cache`](/docs/app/api-reference/directives/use-cache) and [`cacheLife`](/docs/app/api-reference/functions/cacheLife).
+When [Cache Components](/docs/app/api-reference/config/next-config-js/cacheComponents) is enabled, use [`use cache`](/docs/app/api-reference/directives/use-cache) and [`cacheLife`](/docs/app/api-reference/functions/cacheLife) instead of route segment configs like `dynamic`, `revalidate`, and `fetchCache`.
 
 ## `dynamic = "force-dynamic"`
 
-**Not needed.** All pages are dynamic by default.
+**Not needed.** Remove `export const dynamic = 'force-dynamic'`. When Cache Components is enabled, Next.js prerenders static segments and handles dynamic work during the request. The `force-dynamic` flag does not change that rendering path.
 
 ```tsx filename="app/page.tsx" switcher
 // Before - No longer needed
@@ -35,14 +35,14 @@ export default function Page() {
 ```
 
 ```tsx filename="app/page.tsx" switcher
-// After - Just remove it
+// After - Remove the export
 export default function Page() {
   return <div>...</div>
 }
 ```
 
 ```jsx filename="app/page.js" switcher
-// After - Just remove it
+// After - Remove the export
 export default function Page() {
   return <div>...</div>
 }
@@ -50,7 +50,7 @@ export default function Page() {
 
 ## `dynamic = "force-static"`
 
-Start by removing it. When unhandled uncached or runtime data access is detected during development and build time, Next.js raises an error. Otherwise, the prerendering step automatically extracts the static HTML shell.
+**Start by removing it.** When unhandled uncached or runtime data access is detected during development and build time, Next.js raises an error. Otherwise, the prerendering step automatically extracts the static HTML shell.
 
 For uncached data access, add [`use cache`](/docs/app/api-reference/directives/use-cache) as close to the data access as possible with a long [`cacheLife`](/docs/app/api-reference/functions/cacheLife) like `'max'` to maintain cached behavior. If needed, add it at the top of the page or layout.
 
@@ -102,7 +102,7 @@ export default async function Page() {
 
 ## `revalidate`
 
-**Replace with `cacheLife`.** Use the `cacheLife` function to define cache duration instead of the route segment config.
+**Replace with `cacheLife`.** Use the [`cacheLife`](/docs/app/api-reference/functions/cacheLife) function with a [preset profile](/docs/app/api-reference/functions/cacheLife#using-preset-profiles) instead of the route segment config. For example, `revalidate = 3600` corresponds to the `'hours'` profile.
 
 ```tsx filename="app/page.tsx" switcher
 // Before
@@ -175,6 +175,101 @@ export default async function Page() {
   return <div>...</div>
 }
 ```
+
+## `generateStaticParams`
+
+[`generateStaticParams`](/docs/app/api-reference/functions/generate-static-params) works with [dynamic routes](/docs/app/api-reference/file-conventions/dynamic-routes) when Cache Components is enabled. Returning `[]` from `generateStaticParams` now triggers a [build error](/docs/messages/empty-generate-static-params). Return at least one param, or remove `generateStaticParams` and let params resolve at request time.
+
+```tsx filename="app/blog/[slug]/page.tsx" switcher
+// Before
+export async function generateStaticParams() {
+  return []
+}
+
+export default async function Page({
+  params,
+}: {
+  params: Promise<{ slug: string }>
+}) {
+  const { slug } = await params
+  return <div>{slug}</div>
+}
+```
+
+```jsx filename="app/blog/[slug]/page.js" switcher
+// Before
+export async function generateStaticParams() {
+  return []
+}
+
+export default async function Page({ params }) {
+  const { slug } = await params
+  return <div>{slug}</div>
+}
+```
+
+```tsx filename="app/blog/[slug]/page.tsx" switcher
+// After - Return at least one param (expand with your real slugs)
+export async function generateStaticParams() {
+  return [{ slug: 'hello-world' }]
+}
+
+export default async function Page({
+  params,
+}: {
+  params: Promise<{ slug: string }>
+}) {
+  const { slug } = await params
+  return <div>{slug}</div>
+}
+```
+
+```jsx filename="app/blog/[slug]/page.js" switcher
+// After - Return at least one param (expand with your real slugs)
+export async function generateStaticParams() {
+  return [{ slug: 'hello-world' }]
+}
+
+export default async function Page({ params }) {
+  const { slug } = await params
+  return <div>{slug}</div>
+}
+```
+
+> **Good to know**: If the route has a [`loading.js`](/docs/app/api-reference/file-conventions/loading) or `<Suspense>` boundary, unlisted params (values not returned by `generateStaticParams`) are served with the prerendered shell while content streams in, and the result is cached for subsequent visits. This is the default behavior in Next.js 16.3+, where [partial fallbacks](/docs/app/api-reference/config/next-config-js/partialFallbacks) is enabled by default. Without a loading fallback, unlisted params perform a blocking prerender.
+
+The `Route (app)` section from `next build` also changes. With Cache Components, **`●` (SSG)** is replaced by **`○` (Static)** or **`◐` (Partial Prerender)**:
+
+**Before Cache Components:**
+
+```bash filename="Terminal"
+Route (app)
+┌ ○ /
+├ ○ /_not-found
+└   /products/[id]
+  ├ ● /products/1       # Prerendered via generateStaticParams
+  └ ● /products/2       # Prerendered via generateStaticParams
+
+○  (Static)  prerendered as static content
+●  (SSG)     prerendered as static HTML (uses generateStaticParams)
+```
+
+**With Cache Components (and a `loading.js`):**
+
+```bash filename="Terminal"
+Route (app)
+┌ ○ /
+├ ○ /_not-found
+└   /products/[id]
+  ├ ◐ /products/[id]    # Shell served instantly, content streams in
+  ├ ○ /products/1       # Fully prerendered at build time
+  └ ○ /products/2       # Fully prerendered at build time
+
+○  (Static)             prerendered as static content
+◐  (Partial Prerender)  prerendered as static HTML with dynamic server-streamed content
+```
+
+See [Building](/docs/app/guides/building) for more on `next build` output, symbols, and when a loading fallback is needed. See [`generateStaticParams` with Cache Components](/docs/app/api-reference/functions/generate-static-params#with-cache-components) for Suspense boundaries, placeholder params, and the full contract.
 
 ## `runtime = 'edge'`
 
