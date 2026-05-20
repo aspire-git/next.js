@@ -1,0 +1,772 @@
+---
+title: Thinking in Next.js
+nav_title: Thinking in Next.js
+description: A way of thinking about App Router apps as one component tree where each piece declares where its data comes from, what gets reused, and what stays in the browser.
+related:
+  title: Related
+  description: Continue learning about the App Router model.
+  links:
+    - app/getting-started/caching
+    - app/guides/streaming
+    - app/getting-started/server-and-client-components
+    - app/guides/server-actions
+    - app/guides/prefetching
+    - app/guides/runtime-prefetching
+    - app/guides/instant-navigation
+    - app/guides/offline-support
+---
+
+In React, you break a UI into components and let data flow through the tree. [Thinking in React](https://react.dev/learn/thinking-in-react) builds that habit by starting from a mockup, rendering a static version, then adding the changing pieces.
+
+In Next.js, the same tree carries a parallel set of questions. Where does the data come from? What can render before the request, what depends on the request, and what gets reused for the next visitor or the next click? The work still happens in one component tree, but that tree now crosses server and client boundaries.
+
+When those decisions line up, the app gets the features of a [single-page app](https://developer.mozilla.org/en-US/docs/Glossary/SPA) that make navigation feel instant. Content is ready on click, and work is reused instead of recomputed.
+
+## Start with the mockup
+
+The mock app is a tiny projects dashboard. Each viewer starts on a project list, opens a project, then opens a deployment log. They can also search, pin favorites, and trigger a redeploy from the project page.
+
+The designer hands over mockups for three routes.
+
+<Image
+  alt="Three route cards labeled /projects, /projects/compass, and /projects/compass/deployments/compass-jx9q3, each split into top bar, sidebar, and content sections."
+  srcLight="/docs/guides/thinking-in-nextjs/designer-mockups-light-cropped.png"
+  srcDark="/docs/guides/thinking-in-nextjs/designer-mockups-dark-cropped.png"
+  width={1600}
+  height={452}
+/>
+
+The data has three shapes:
+
+| Type         | Notes                                                                            |
+| ------------ | -------------------------------------------------------------------------------- |
+| `Project`    | One per project. Status is `production`, `building`, `paused`, or `failed`.      |
+| `Deployment` | Newest first. Status is `ready`, `building`, `failed`, `queued`, or `cancelled`. |
+| `LogLine`    | A timestamped line with a message. The build log is an ordered list of these.    |
+
+The breakdown follows one decision at a time:
+
+1. Break the UI into a component hierarchy.
+2. Build a static version with JSX.
+3. Fetch data where it is used.
+4. Stream dynamic content.
+5. Mutate data.
+6. Add client interactivity.
+7. Cache reusable work.
+
+## Step 1: Break the UI into a component hierarchy
+
+Draw a box around each section of the mockup and give it a name. Each repeating piece of data becomes one component, with one `ProjectCard` per `Project`, one row per `Deployment`, and one row per `LogLine`.
+
+| Section                 | Component                                                        |
+| ----------------------- | ---------------------------------------------------------------- |
+| Frame around every page | `ProjectsLayout`                                                 |
+| Top bar                 | `HeaderBar`                                                      |
+| Sidebar                 | `Sidebar`, containing `PinnedSection` and `RecentDeploysSection` |
+| Project list            | `ProjectGrid`, containing one `ProjectCard` per project          |
+| Project tile            | `ProjectCard`                                                    |
+| Project page header     | `ProjectHeader`                                                  |
+| Deployments list        | `Deployments`                                                    |
+| Build page header       | `DeploymentHeader`                                               |
+| Build logs              | `BuildLogs`                                                      |
+
+The route shape lines up with the table and with the App Router file tree:
+
+```txt
+app/projects/
+├── layout.tsx                          ← ProjectsLayout
+├── page.tsx                            ← ProjectsPage
+├── [id]/
+│   ├── page.tsx                        ← ProjectDetailPage
+│   └── deployments/[deployId]/
+│       └── page.tsx                    ← DeploymentDetailPage
+```
+
+[`layout.tsx`](/docs/app/api-reference/file-conventions/layout) wraps every URL under `/projects` and keeps the top bar, sidebar, and layout grid mounted across navigations. [`page.tsx`](/docs/app/api-reference/file-conventions/page) renders the main column for one URL, and the layout inserts it as `{children}`. On each layout/page pair, the choice is what stays mounted across the route and what swaps with the URL.
+
+The route now has names and boundaries. Before data enters the picture, those boxes can render from plain JSX.
+
+## Step 2: Build a static version with JSX
+
+Render each section from inline mock data:
+
+```tsx filename="app/projects/page.tsx"
+const projects = [
+  {
+    id: 'compass',
+    name: 'compass',
+    description: 'Routing service for the platform.',
+  },
+  { id: 'feather', name: 'feather', description: 'Edge image transforms.' },
+  // ...
+]
+
+function ProjectsPage() {
+  return projects.map((p) => <ProjectCard key={p.id} project={p} />)
+}
+
+function ProjectCard({ project }) {
+  return (
+    <article>
+      <h3>{project.name}</h3>
+      <p>{project.description}</p>
+    </article>
+  )
+}
+```
+
+With only local JSX and no browser-only behavior, [`layout.tsx`](/docs/app/api-reference/file-conventions/layout) and [`page.tsx`](/docs/app/api-reference/file-conventions/page) can stay as [React Server Components](/docs/app/glossary#server-component). They render the HTML without shipping component JavaScript for these sections.
+
+Because every value is known up front, `next build` can [prerender](/docs/app/glossary#prerendering) the route as static HTML:
+
+```txt
+Route (app)
+┌ ○ /
+└ ○ /projects
+
+○  (Static)  prerendered as static content
+```
+
+The `○` next to `/projects` is what to look for. The HTML is produced once at [build time](/docs/app/glossary#build-time) and reused on every request.
+
+Try the demo. The refresh button replays the load. The route paints in one shot, with nothing to wait for.
+
+<Demo
+  src="https://thinking-in-nextjs-02-static-jsx.labs.vercel.dev/projects"
+  title="Step 2: Build a static version with JSX"
+/>
+
+The same HTML serves every viewer.
+
+Source: [`steps/02-static-jsx`](https://github.com/vercel-labs/thinking-in-nextjs/tree/main/steps/02-static-jsx).
+
+## Step 3: Fetch data where it is used
+
+Replace the mock arrays with real reads. Where in the tree should those reads happen?
+
+One option is to fetch everything at the top with `Promise.all` and pass values down. That works, but it couples unrelated sections. The deployments list waits on the same parent as the sidebar, and the parent has to know what every child reads.
+
+The other option is for each component to read what it needs, right next to the JSX that uses it:
+
+```tsx filename="app/projects/page.tsx" highlight={3-4}
+async function ProjectGrid({ searchParams }) {
+  const { q } = await searchParams
+  const projects = await getProjects({ query: q })
+  return projects.map((p) => <ProjectCard key={p.id} project={p} />)
+}
+```
+
+Co-locating the read with the JSX that uses it is the same instinct as `useEffect` or a query library, except a Server Component can `await` the read directly, with no client state to plumb through.
+
+The read runs on the server, and the component gets the data back before it renders. The query itself can stay in the route's [data access layer](/docs/app/guides/data-security#data-access-layer) under `data/queries/`, away from the JSX that renders the result:
+
+```tsx filename="data/queries/projects.ts" highlight={3}
+import { cache } from 'react'
+
+export const getProjects = cache(async ({ query }) => {
+  await connection()
+  await delay(1000)
+  return db.project.findMany({ where: matches(query) })
+})
+```
+
+> **Note**: [Request-time APIs](/docs/app/glossary#request-time-apis) like `cookies()`, `headers()`, `searchParams`, and uncached `fetch()` mark a component as dynamic on their own. Other reads like a database query, `Math.random()`, or `new Date()` don't, so add [`await connection()`](/docs/app/api-reference/functions/connection) at the top to make the read dynamic explicitly. The example database queries call it for this reason.
+
+React's [`cache`](https://react.dev/reference/react/cache) runs each call once per render, so two components asking for the same data share one read.
+
+For search, a plain GET form posts to `/projects?q=…`, and `ProjectGrid` reads [`searchParams`](/docs/app/api-reference/file-conventions/page#searchparams-optional) to render the filtered list.
+
+Refresh the demo. The route waits on the slowest read before any of it paints, even the parts that don't depend on it. Try the search bar, and the grid filters via `?q=` in the URL on each submit.
+
+<Demo
+  src="https://thinking-in-nextjs-03-fetch-data.labs.vercel.dev/projects"
+  title="Step 3: Fetch data where it is used"
+/>
+
+`next build` no longer prerenders the route. The `ƒ` marker shows it's gone dynamic now that every render runs server-side reads:
+
+```txt
+Route (app)
+┌ ○ /
+└ ƒ /projects
+
+○  (Static)   prerendered as static content
+ƒ  (Dynamic)  server-rendered on demand
+```
+
+Every section has something it waits on now. The slowest one blocks the initial render. That's what comes next.
+
+Source: [`steps/03-fetch-data`](https://github.com/vercel-labs/thinking-in-nextjs/tree/main/steps/03-fetch-data).
+
+## Step 4: Stream dynamic content
+
+Why should the rest of the page wait for the slowest read? It shouldn't. Next.js already streams the response by default, and React's [`<Suspense>`](https://react.dev/reference/react/Suspense) is how you mark each section that can wait behind a fallback.
+
+Wrap each section with dynamic content in its own boundary. In the sidebar, the pinned section and the recent deploys each get one:
+
+```tsx filename="app/projects/_components/Sidebar.tsx" highlight={4,7}
+function Sidebar() {
+  return (
+    <>
+      <Suspense fallback={<PinnedSkeleton />}>
+        <PinnedSection />
+      </Suspense>
+      <Suspense fallback={<RecentDeploysSkeleton />}>
+        <RecentDeploysSection />
+      </Suspense>
+    </>
+  )
+}
+```
+
+`Sidebar` itself stays synchronous. Each child gets [loading UI](/docs/app/glossary#loading-ui) shaped like the section that will replace it.
+
+The same pass covers the rest of the route. Avatar, grid, project header, deployments list, deployment header, and build logs each need something to show while their content is still resolving.
+
+This gets brittle to manage by hand. Every new async read needs a matching boundary, and missing one quietly stalls the first chunk.
+
+We can turn on [`cacheComponents`](/docs/app/glossary#cache-components) to make the choice explicit. With it enabled, every uncached read or Request-time API has to be marked, and `next dev` and `next build` flag the ones that aren't.
+
+```ts filename="next.config.ts" highlight={4}
+import type { NextConfig } from 'next'
+
+const nextConfig: NextConfig = {
+  cacheComponents: true,
+}
+
+export default nextConfig
+```
+
+With `cacheComponents` enabled, `next build` separates a [static shell](/docs/app/glossary#static-shell) from sections that still stream at request time:
+
+```txt
+Route (app)
+┌ ○ /
+└ ◐ /projects
+
+○  (Static)             prerendered as static content
+◐  (Partial Prerender)  prerendered as static HTML with dynamic server-streamed content
+```
+
+The `◐` is [Partial Prerendering](/docs/app/glossary#partial-prerendering-ppr) (PPR): a prerendered shell with dynamic content that streams from the server.
+
+If a read is still uncached and outside a boundary, the overlay points at it and lists three choices:
+
+- **Stream** it by adding a `<Suspense>` fallback, like the sidebar above.
+- **Cache** it when the result can be reused, covered later.
+- **Block** the route when you knowingly want the whole route to wait.
+
+For these sections, the decision is **Stream**. They need fresh or request-specific values, but the rest of the page can render without them. Each `<Suspense>` boundary fixes when its subtree replaces the fallback; it does not make the underlying reads reusable. Those reads still rerun on each request until they're cached.
+
+`cacheComponents` runs these checks on every server render. [Instant validation](/docs/app/guides/instant-navigation) is the same kind of check for navigations, catching reads that would still block a click even when they sit behind `<Suspense>`.
+
+Try the demo. The static shell ships immediately, and each section fills in as its read resolves.
+
+<Demo
+  src="https://thinking-in-nextjs-04-streaming.labs.vercel.dev/projects"
+  title="Step 4: Stream dynamic content"
+/>
+
+On `/projects`, the timing reads roughly:
+
+- **0 ms**: Shell sent. The header and search form land immediately, with fallbacks for the avatar, pinned section, recent deploys, and grid.
+- **500 ms**: Avatar resolves.
+- **1000 ms**: Pinned section and grid resolve.
+- **1500 ms**: Recent deploys resolves last.
+
+Streaming fixes the initial render but doesn't make later navigations reuse work. While sections stream, the shared layout UI stays interactive, so a click can start the next navigation even while another section is still filling in.
+
+Nested reads follow the same rule. `BuildLogs` already sits behind the page's `<Suspense fallback={<BuildLogsSkeleton />}>`, but the in-progress branch has its own live read. We can wrap that branch in its own `<Suspense>` so the log frame can render first and the live rows can stream behind it:
+
+```tsx filename="app/projects/[id]/deployments/[deployId]/_components/BuildLogs.tsx" highlight={6-8}
+export async function BuildLogs({ params }) {
+  const { deployId } = await params
+  const deployment = await getDeployment(deployId)
+  return (
+    <BuildLogsShell>
+      {deployment.status === 'building' ? (
+        <Suspense fallback={<LiveLogSkeleton />}>
+          <LiveLogStream deployId={deployId} />
+        </Suspense>
+      ) : (
+        <CompletedLogStream deployId={deployId} />
+      )}
+    </BuildLogsShell>
+  )
+}
+```
+
+The reads are covered. The `building` branch becomes visible once the app can start a deploy.
+
+Source: [`steps/04-streaming`](https://github.com/vercel-labs/thinking-in-nextjs/tree/main/steps/04-streaming).
+
+## Step 5: Mutate data
+
+Reads are covered. Now deploy and pin change data.
+
+An HTML form is the natural shape. The browser already knows how to submit one over the network, and the write can run on the server with no extra wiring. A [Route Handler](/docs/app/glossary#route-handler) would work too, but the route ends up with a separate endpoint for one button.
+
+We can keep the write with the route by adding a colocated React [Server Function](/docs/app/glossary#server-function), marked with `'use server'`:
+
+```tsx filename="data/actions/deployments.ts" highlight={1,7}
+'use server'
+
+import { refresh } from 'next/cache'
+
+export async function triggerDeploy(projectId) {
+  await requireSession()
+  await db.deployment.create({ projectId })
+  refresh()
+}
+```
+
+React's [`<form action>`](https://react.dev/reference/react-dom/components/form#form) connects the form to the Server Function. Submitting it makes a [Remote Procedure Call (RPC)](https://en.wikipedia.org/wiki/Remote_procedure_call) to the server, so the arguments and return values have to be serializable. Strings, numbers, arrays, and plain objects can cross. Functions and class instances cannot.
+
+```tsx highlight={1}
+<form action={triggerDeploy.bind(null, projectId)}>
+  <button type="submit">Deploy</button>
+</form>
+```
+
+The browser posts the form, the server runs the write, and React renders the response. [`refresh`](/docs/app/api-reference/functions/refresh) reruns the route's dynamic reads so the new deployment shows up in the list and recent-deploys section.
+
+> **Note**: A Server Function is an exposed endpoint, so anything it touches needs the same auth checks and input validation a public API would get. The labs gate every write with `requireSession()` and skip the broader story to keep the focus on the data flow. The [Server Actions guide](/docs/app/guides/server-actions) covers the broader API, and [How to Think About Security in Next.js](https://nextjs.org/blog/security-nextjs-server-components-actions) is the reference to read before shipping.
+
+The pin write follows the same shape:
+
+```tsx filename="data/actions/pinned.ts" highlight={8}
+'use server'
+
+import { refresh } from 'next/cache'
+
+export async function addPin(projectId) {
+  const { id: userId } = await requireSession()
+  await db.pin.add({ userId, projectId })
+  refresh()
+}
+```
+
+Submit the deploy form, then open the new `building` row to see the build log fill in the lines that have run so far. Refresh a few seconds later and a few more have arrived. Pin and unpin a project to see the pin state flip after each round trip.
+
+<Demo
+  src="https://thinking-in-nextjs-05-mutations.labs.vercel.dev/projects"
+  title="Step 5: Mutate data"
+/>
+
+The server-side flow works. The buttons and search field still feel slow.
+
+Source: [`steps/05-mutations`](https://github.com/vercel-labs/thinking-in-nextjs/tree/main/steps/05-mutations).
+
+## Step 6: Add client interactivity
+
+The writes stay on the server. The browser still needs to react immediately in a few places.
+
+Four pieces still wait on a round trip. Each one needs a different kind of immediate feedback:
+
+| Control         | Should update on  | Needs client |
+| --------------- | ----------------- | ------------ |
+| Pin button      | click             | yes          |
+| Search field    | each keystroke    | yes          |
+| Deploy button   | click             | yes          |
+| In-progress log | every few seconds | yes          |
+
+Only those controls become Client Components, marked with [`'use client'`](/docs/app/glossary#use-client-directive). The browser handles the immediate feedback; the server still handles the data changes.
+
+The pin is the clearest case. The label can flip the moment the user clicks, then settle on the server's confirmed value. React calls this an [optimistic update](https://react.dev/reference/react/useOptimistic). We can start `getPinnedIds()` once on the page and pass the promise into each card, and the button reads that promise in the browser:
+
+```tsx filename="app/projects/_components/ProjectPin.tsx" highlight={1,6,9}
+'use client'
+
+import { use, useOptimistic } from 'react'
+
+function ProjectPin({ projectId, pinnedIdsPromise }) {
+  const pinnedIds = use(pinnedIdsPromise)
+  const isPinned = pinnedIds.includes(projectId)
+
+  const [optimistic, setOptimistic] = useOptimistic(isPinned)
+
+  return (
+    <form
+      action={async () => {
+        const wasPinned = optimistic
+        setOptimistic(!wasPinned)
+        await (wasPinned ? removePin(projectId) : addPin(projectId))
+      }}
+    >
+      <button type="submit">{optimistic ? 'Pinned' : 'Pin'}</button>
+    </form>
+  )
+}
+```
+
+The label changes immediately. When the server response lands, the confirmed pinned ids replace the optimistic value.
+
+On the server, we can start the read once and pass the same promise to each card:
+
+```tsx filename="app/projects/page.tsx" highlight={4,9}
+async function ProjectGrid({ searchParams }) {
+  const { q } = await searchParams
+  const projects = await getProjects({ query: q })
+  const pinnedIdsPromise = getPinnedIds()
+  return projects.map((project) => (
+    <ProjectCard
+      key={project.id}
+      project={project}
+      pinnedIdsPromise={pinnedIdsPromise}
+    />
+  ))
+}
+```
+
+The boundary can be placed around the button alone:
+
+```tsx
+<header className="flex …">
+  {/* icon, title, meta from `project` (synchronous) */}
+  <Suspense fallback={<ProjectPinSkeleton />}>
+    <ProjectPin projectId={project.id} pinnedIdsPromise={pinnedIdsPromise} />
+  </Suspense>
+</header>
+```
+
+Search can keep the same server read from `searchParams`. The client input pushes the next URL as the user types:
+
+```tsx filename="app/projects/_components/SearchBar.tsx" highlight={9,18}
+'use client'
+
+import { useRouter, useSearchParams } from 'next/navigation'
+import { useTransition } from 'react'
+
+function SearchBar() {
+  const router = useRouter()
+  const searchParams = useSearchParams()
+  const [isPending, startTransition] = useTransition()
+
+  return (
+    <form
+      action="/projects"
+      method="get"
+      role="search"
+      onSubmit={(event) => event.preventDefault()}
+    >
+      {isPending ? <Spinner /> : <SearchIcon />}
+      <input
+        type="search"
+        name="q"
+        defaultValue={searchParams.get('q') ?? ''}
+        onChange={(event) => {
+          const next = event.target.value
+          startTransition(() => {
+            router.push(next ? `/projects?q=${next}` : '/projects')
+          })
+        }}
+      />
+    </form>
+  )
+}
+```
+
+Deploy can use the same Server Function as before, wrapped in a [React transition](https://react.dev/reference/react/useTransition) so the button can show pending state:
+
+```tsx filename="app/projects/[id]/_components/DeployButton.tsx" highlight={9-10}
+'use client'
+
+import { useTransition } from 'react'
+
+function DeployButton({ projectId }) {
+  const [pending, startTransition] = useTransition()
+
+  return (
+    <form action={() => startTransition(() => triggerDeploy(projectId))}>
+      <button type="submit" disabled={pending}>
+        {pending ? <Spinner /> : 'Deploy'}
+      </button>
+    </form>
+  )
+}
+```
+
+The form stays. Nothing about the server write needs to change.
+
+The live log needs a timer instead of a click. We can drop a small poller beside `<LiveLogStream>` that refreshes the route every few seconds while the deployment is building:
+
+```tsx filename="app/projects/[id]/deployments/[deployId]/_components/BuildLogPoller.tsx" highlight={1,9}
+'use client'
+
+import { useRouter } from 'next/navigation'
+import { useEffect } from 'react'
+
+export function BuildLogPoller({ intervalMs = 4000 }) {
+  const router = useRouter()
+  useEffect(() => {
+    const id = setInterval(() => router.refresh(), intervalMs)
+    return () => clearInterval(id)
+  }, [router, intervalMs])
+  return null
+}
+```
+
+Each refresh re-runs the live log read, and the new rows render under the cursor.
+
+Try the demo. Pin a project and watch the button flip immediately, then type in the search bar to see the URL update on each keystroke. Open a project, click Deploy, and watch the build log grow on its own.
+
+<Demo
+  src="https://thinking-in-nextjs-06-client-boundaries.labs.vercel.dev/projects"
+  title="Step 6: Add client interactivity"
+/>
+
+The sidebar catches up once the server confirms the pin, and Client JavaScript stays small because only these four controls run in the browser; the rest of the route stays as Server Components. The app responds quickly to input now, but navigation still reruns the same server reads.
+
+Source: [`steps/06-client-boundaries`](https://github.com/vercel-labs/thinking-in-nextjs/tree/main/steps/06-client-boundaries).
+
+## Step 7: Cache reusable work
+
+Client Components fixed input feedback, not navigation. Between project pages, the same reads still rerun and the same fallbacks still paint. Caching closes that gap without moving the data model into the browser.
+
+For each read, ask one question. _Would the next viewer see the same thing?_ Most of these reads do.
+
+| UI piece                          | Reusable?       |
+| --------------------------------- | --------------- |
+| `ProjectGrid`, `ProjectHeader`    | Yes             |
+| `Deployments`, `DeploymentHeader` | Yes             |
+| `RecentDeploysSection`            | Yes             |
+| `BuildLogs`, completed build      | Yes             |
+| `BuildLogs`, in-progress build    | No, live        |
+| `ViewerAvatar`                    | Yes, per viewer |
+| `PinnedSection`                   | Yes, per viewer |
+
+We can mark a reusable read with [`'use cache'`](/docs/app/glossary#use-cache-directive), plus a lifetime and tags so mutations can refresh the right entries later:
+
+```tsx filename="data/queries/projects.ts" highlight={2,4}
+async function getProject(id) {
+  'use cache'
+  cacheLife('hours')
+  cacheTag('projects', `project-${id}`)
+
+  return db.project.find({ where: byId(id) })
+}
+```
+
+The function's arguments form the cache key. `getProject('compass')` and `getProject('feather')` end up as separate entries, each kept for as long as `cacheLife` declares (`'hours'` here).
+
+`cacheTag` labels each entry by name so a mutation can invalidate it later. The per-id tag `project-${id}` gives a single project its own handle, and the broader `projects` tag covers the list.
+
+The project list can cache too. Pass the search value as an argument so each query gets its own entry:
+
+```tsx filename="data/queries/projects.ts" highlight={2,4}
+async function getProjects({ query }) {
+  'use cache'
+  cacheLife('hours')
+  cacheTag('projects')
+
+  return db.project.findMany({ where: matches(query) })
+}
+```
+
+Logs split by status. A finished build log can be cached, but an in-progress log is live, so it stays uncached:
+
+```tsx filename="data/queries/build-logs.ts" highlight={2-4,8}
+export const getCompletedBuildLog = cache(async (deployId) => {
+  'use cache'
+  cacheLife('minutes')
+  cacheTag(`build-log-${deployId}`)
+  // … read and return
+})
+
+export const getInProgressBuildLog = cache(async (deployId) => {
+  await connection()
+  // … read and return
+})
+```
+
+Pinned ids are reusable too, but only for one viewer. Split the read in two. The outer one finds the viewer; the inner one caches by `userId`:
+
+```tsx filename="data/queries/pinned.ts" highlight={2,4}
+const getPinnedIdsForUser = cache(async (userId) => {
+  'use cache'
+  cacheLife({ stale: 60 })
+  cacheTag(`pinned-${userId}`)
+
+  return db.pin.list({ userId })
+})
+
+export const getPinnedIds = cache(async () => {
+  const { id: userId } = await getCurrentUser()
+  return getPinnedIdsForUser(userId)
+})
+```
+
+The store is shared; the `userId` argument is what makes each entry per-viewer. Two different ids become two entries, the same way `getProject('compass')` and `getProject('feather')` do.
+
+Request values like [`cookies()`](/docs/app/api-reference/functions/cookies), [`headers()`](/docs/app/api-reference/functions/headers), and `searchParams` stay outside plain `'use cache'` functions. Read them first, then pass values in as arguments.
+
+For `getCurrentUser`, the cookie is the input. There's nothing to lift out, so we can reach for [`'use cache: private'`](/docs/app/api-reference/directives/use-cache-private) instead. It's the variant that runs per viewer and can read request values directly:
+
+```tsx filename="data/queries/auth.ts" highlight={2-3}
+export const getCurrentUser = cache(async () => {
+  'use cache: private'
+  cacheLife({ stale: 60 })
+
+  const session = (await cookies()).get('session')?.value
+  return session ? JSON.parse(session) : DEFAULT_USER
+})
+```
+
+The page can still start the pinned-id read once:
+
+```tsx
+const pinnedIdsPromise = getPinnedIds()
+```
+
+The pin button can still call `use` on that promise, and sidebar segments can still `await getPinnedIds()` directly. The render shares the same in-flight work.
+
+> **Note**: A third variant, [`'use cache: remote'`](/docs/app/api-reference/directives/use-cache-remote), backs a durable shared cache across server instances. See the [Cache Components](/docs/app/getting-started/caching) intro for the full comparison.
+
+After the pass, the route looks like this:
+
+```txt
+shared layout (app/projects/layout.tsx)
+├── HeaderBar
+│   └── ViewerAvatar            use cache: private
+└── Sidebar
+    ├── PinnedSection           use cache (keyed by userId)
+    └── RecentDeploysSection    use cache
+
+app/projects/page.tsx
+└── ProjectGrid                 use cache
+
+app/projects/[id]/page.tsx
+├── ProjectHeader               use cache
+└── Deployments                 use cache
+
+app/projects/[id]/deployments/[deployId]/page.tsx
+├── DeploymentHeader            use cache
+└── BuildLogs                   use cache (complete) / streamed (building)
+```
+
+Sections whose keys come from the request, like `cookies()`, `searchParams`, `params`, or live output, keep `<Suspense>`.
+
+Cached slices with no request input can join the static shell. On this route, `RecentDeploysSection` is the example, so its boundary can be removed:
+
+```tsx filename="app/projects/_components/Sidebar.tsx" highlight={7}
+export function Sidebar() {
+  return (
+    <div className="space-y-6">
+      <Suspense fallback={<PinnedSkeleton />}>
+        <PinnedSection />
+      </Suspense>
+      <RecentDeploysSection />
+    </div>
+  )
+}
+```
+
+After `'use cache'` backs those reads, calling [`refresh()`](/docs/app/api-reference/functions/refresh) reruns dynamic work but leaves cached entries in place until something invalidates them. Lists can stay stale after a deploy or pin.
+
+[`updateTag`](/docs/app/api-reference/functions/updateTag) names the entries the write touched so the next render pulls fresh values. Use it from the Server Function instead of `refresh()` (or alongside [`revalidateTag`](/docs/app/api-reference/functions/revalidateTag) for stale-while-revalidate).
+
+Each Server Function can call `updateTag` for the entries its write touched:
+
+```tsx filename="data/actions/deployments.ts" highlight={6,8-9}
+'use server'
+
+import { updateTag } from 'next/cache'
+
+async function triggerDeploy(projectId) {
+  await requireSession()
+  await db.deployment.create({ projectId })
+  updateTag(`deployments-${projectId}`)
+  updateTag('recent-deployments')
+}
+```
+
+Pins use the same pattern. `getPinnedIdsForUser` has a `pinned-${userId}` tag, so pin mutations invalidate that viewer's entry:
+
+```tsx filename="data/actions/pinned.ts" highlight={8}
+'use server'
+
+import { updateTag } from 'next/cache'
+
+async function addPin(projectId) {
+  const { id: userId } = await requireSession()
+  await db.pin.add({ userId, projectId })
+  updateTag(`pinned-${userId}`)
+}
+```
+
+Each write follows the same shape. Run the write, then call `updateTag` for whichever cached reads changed.
+
+Click into a project, then back to the list, then into a deployment. The sidebar's recent-deploys list paints with the static shell on every click. The other sections still flash a fallback before resolving.
+
+<Demo
+  src="https://thinking-in-nextjs-07-caching.labs.vercel.dev/projects"
+  title="Step 7: Cache reusable work"
+/>
+
+`RecentDeploysSection` is the one cached read with no per-request input, so it joins the static shell. The others are keyed by cookies, `params`, or [`searchParams`](/docs/app/api-reference/file-conventions/page#searchparams-optional). Those values only arrive with a real request, so the cache slots stay empty until the user clicks.
+
+The cache is set up, but the visible paint hasn't changed for sections waiting on a request. The missing piece is filling those entries before the click.
+
+### Prefetch runtime data
+
+Prefetching is what fills cache entries before the click. By default, [`<Link>`](/docs/app/api-reference/components/link) prefetches its destinations against build-time inputs only when they enter the viewport, which covers the static shell and any cached read keyed on build-time inputs.
+
+[Runtime prefetch](/docs/app/guides/runtime-prefetching) does the render with the real cookies, headers, and `searchParams` the navigation would carry, then stores the result in the [Client Cache](/docs/app/glossary#client-cache). It's the same skip-recomputation goal as the server cache, only filled before the click instead of during it.
+
+Prefetch only sticks if the destination reads are cached. Without `'use cache'` and tags on those reads, the prefetched output has no entry to reuse, and the next click rerenders from scratch. The reads above already carry tags and lifetimes, so prefetched output has a stable slot.
+
+We can opt a page into runtime prefetch with the [`unstable_prefetch`](/docs/app/api-reference/file-conventions/route-segment-config/prefetch) segment export:
+
+```tsx filename="app/projects/page.tsx" highlight={3}
+import { Suspense } from 'react'
+
+export const unstable_prefetch = 'force-runtime'
+
+export default function ProjectsPage({ searchParams }) {
+  return (
+    <section>
+      <Suspense fallback={<ProjectGridSkeleton />}>
+        <ProjectGrid searchParams={searchParams} />
+      </Suspense>
+    </section>
+  )
+}
+```
+
+Each page declares its own choice. On this app, `/projects` opts in for the avatar and pinned section (cookies) and the grid (`?q=`). `/projects/[id]` and `/projects/[id]/deployments/[deployId]` opt in for cookies and `params`. Other pages stay on static prefetch.
+
+As links scroll into view, the prefetches show up as ordinary fetches:
+
+```txt
+Name                                          Status  Type   Size      Time
+projects/compass                              200     fetch  12.4 KB    84 ms
+projects/feather                              200     fetch  11.8 KB    79 ms
+projects/compass/deployments/compass-jx9q3    200     fetch  18.2 KB   112 ms
+projects/aurora                               200     fetch  12.1 KB    81 ms
+projects/aurora/deployments/aurora-7k8h1      200     fetch  17.6 KB   108 ms
+```
+
+Each row is a per-request render of the destination, and the result is stored in the Client Cache. Before prefetch finishes, the fallback still appears. After it finishes, the section is already in the Client Cache.
+
+Click between projects fast and the fallback paints. Wait a beat before clicking, and the section is already prefetched.
+
+<Demo
+  src="https://thinking-in-nextjs.labs.vercel.dev/projects"
+  title="Step 7: Cache reusable work"
+/>
+
+When prefetch finishes before the click, the destination renders real markup instead of skeletons. The `<Suspense>` boundaries stay in place because they still guard reads that need a real request.
+
+Every route the prefetch pass touched, static or runtime, is cached in the browser, so subsequent navigations work even over a flaky connection. [Offline support](/docs/app/guides/offline-support) covers the broader story for apps that go fully offline.
+
+Three layers combine for instant repeat navigation. `<Suspense>` handles the first visit, `'use cache'` gives prefetched output a stable entry, and runtime prefetch fills that entry before the click. Each layer has a cost, so apply them where smoother repeat navigation is worth the server work and the browser memory.
+
+Source: [`steps/07-caching`](https://github.com/vercel-labs/thinking-in-nextjs/tree/main/steps/07-caching) and [`steps/08-prefetching`](https://github.com/vercel-labs/thinking-in-nextjs/tree/main/steps/08-prefetching).
+
+## Where to go from here
+
+React's model is declarative: components describe the output, and React renders them when inputs change. The App Router extends that model past the browser. The route stayed one component tree; each part now declares where to read, what to stream, what to mutate, what runs in the browser, and what can be reused.
+
+Try it on a route in your own codebase. Name the regions, then label each one as static, dynamic, cached, or a Client leaf.
+
+Each step's source is under `steps/` in the [example repo](https://github.com/vercel-labs/thinking-in-nextjs). The production mirror is at [thinking-in-nextjs.labs.vercel.dev](https://thinking-in-nextjs.labs.vercel.dev/).
