@@ -19,6 +19,7 @@ import {
 } from '../../../server/app-render/sync-io-messages'
 import {
   getBlockingRouteErrorDetails,
+  getUnrenderedSegmentErrorDetails,
   isRuntimeVariant,
   isSyncIOClientError,
   isSyncIOError,
@@ -251,5 +252,71 @@ describe('getBlockingRouteErrorDetails', () => {
 
   it('returns null for an unrelated error', () => {
     expect(getBlockingRouteErrorDetails(new Error('regular bug'))).toBe(null)
+  })
+})
+
+describe('getUnrenderedSegmentErrorDetails', () => {
+  function createUnrenderedSegmentError(
+    route: string,
+    files: string[] = []
+  ): Error {
+    let message = `Route "${route}": Could not validate that a segment in your UI has instant navigation.`
+    if (files.length > 0) {
+      const label = files.length === 1 ? 'Dropped segment' : 'Dropped segments'
+      message +=
+        `\n\nThis segment was dropped from rendering. Issues that would prevent instant navigation will go undetected.` +
+        `\n\n${label}:\n${files.map((p) => `  ${p}`).join('\n')}` +
+        `\n\nWays to fix this:` +
+        `\n  - Render the dropped segment` +
+        `\n  - Set \`export const instant = false\` on the dropped segment to skip validation` +
+        `\n\nLearn more: https://nextjs.org/docs/messages/unrendered-instant-segment`
+    }
+    return new Error(message)
+  }
+
+  it('parses route and a single unrendered segment file', () => {
+    const error = createUnrenderedSegmentError(ROUTE, ['app/example/page.tsx'])
+    expect(getUnrenderedSegmentErrorDetails(error)).toEqual({
+      type: 'unrendered-segment',
+      route: ROUTE,
+      files: ['app/example/page.tsx'],
+    })
+  })
+
+  it('parses route and multiple unrendered segment files', () => {
+    const error = createUnrenderedSegmentError(ROUTE, [
+      'app/example/@sidebar/page.tsx',
+      'app/example/page.tsx',
+    ])
+    expect(getUnrenderedSegmentErrorDetails(error)).toEqual({
+      type: 'unrendered-segment',
+      route: ROUTE,
+      files: ['app/example/@sidebar/page.tsx', 'app/example/page.tsx'],
+    })
+  })
+
+  it('parses route with no segment list (defensive — framework currently always emits one)', () => {
+    const error = createUnrenderedSegmentError(ROUTE, [])
+    expect(getUnrenderedSegmentErrorDetails(error)).toEqual({
+      type: 'unrendered-segment',
+      route: ROUTE,
+      files: [],
+    })
+  })
+
+  it('returns null when the headline substring is absent', () => {
+    expect(getUnrenderedSegmentErrorDetails(new Error('regular bug'))).toBe(
+      null
+    )
+  })
+
+  it('returns null when the headline matches but the route prefix is missing', () => {
+    expect(
+      getUnrenderedSegmentErrorDetails(
+        new Error(
+          'Could not validate that a segment in your UI has instant navigation.'
+        )
+      )
+    ).toBe(null)
   })
 })
