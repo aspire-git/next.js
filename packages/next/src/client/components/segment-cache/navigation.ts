@@ -60,6 +60,13 @@ export function navigate(
   scrollBehavior: ScrollBehavior,
   navigateType: 'push' | 'replace'
 ): AppRouterState | Promise<AppRouterState> {
+  // When navigating to the same URL, clear nextUrl so the Next-Url header is
+  // not sent. This prevents the server from re-applying interception rewrites,
+  // which would incorrectly re-trigger intercepting routes on same-page
+  // navigations (e.g. router.push, router.replace, link clicks).
+  // See: https://github.com/vercel/next.js/issues/82934
+  const effectiveNextUrl = url.href === currentUrl.href ? null : nextUrl
+
   // Instant Navigation Testing API: when the lock is active, ensure a
   // prefetch task has been initiated before proceeding with the navigation.
   // This guarantees that segment data requests are at least pending, even
@@ -77,7 +84,7 @@ export function navigate(
         currentRenderedSearch,
         currentCacheNode,
         currentFlightRouterState,
-        nextUrl,
+        effectiveNextUrl,
         freshnessPolicy,
         scrollBehavior,
         navigateType
@@ -92,7 +99,7 @@ export function navigate(
     currentRenderedSearch,
     currentCacheNode,
     currentFlightRouterState,
-    nextUrl,
+    effectiveNextUrl,
     freshnessPolicy,
     scrollBehavior,
     navigateType
