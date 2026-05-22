@@ -3,7 +3,7 @@ FROM ubuntu:noble
 
 ARG NODE_VERSION=20.9.0
 ARG PLAYWRIGHT_VERSION
-ARG IMAGE_NAME_TEMPLATE=ghcr.io/vercel/next.js-playwright-chromium:v%version%-noble
+ARG IMAGE_NAME_TEMPLATE=ghcr.io/vercel/next.js-playwright-chromium:v%version%-noble-r1
 
 ENV DEBIAN_FRONTEND=noninteractive
 ENV FNM_DIR=/usr/local/share/fnm
@@ -39,4 +39,5 @@ RUN apt-get update && \
     npm exec --no -- playwright-core install --with-deps chromium && \
     rm -rf /var/lib/apt/lists/* /ms-playwright-agent ~/.npm && \
     chmod -R 777 /ms-playwright && \
-    useradd --create-home --shell /bin/bash pwuser
+    useradd --uid 1001 --create-home --shell /bin/bash pwuser && \
+    chown -R pwuser:pwuser "${FNM_DIR}" /home/pwuser

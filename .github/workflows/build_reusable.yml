@@ -114,10 +114,13 @@ on:
           Chromium-only Docker image to use for the default Chromium Linux
           test jobs. This image is maintained in this repository and also
           includes jq, unzip, and build-essential so container jobs do not need
-          to apt-install them on every run.
+          to apt-install them on every run. The trailing revision suffix should
+          be bumped together with IMAGE_REVISION in
+          playwright_chromium_image.yml when the image Dockerfile changes
+          without a Playwright version bump.
         required: false
         type: string
-        default: 'ghcr.io/vercel/next.js-playwright-chromium:v1.58.2-noble'
+        default: 'ghcr.io/vercel/next.js-playwright-chromium:v1.58.2-noble-r1'
       usePlaywrightContainer:
         description: >
           When 'no', run the job directly on the Linux runner and install
@@ -190,7 +193,7 @@ jobs:
       image: ${{ (inputs.needsPlaywright != 'no' && inputs.skipInstallBuild != 'yes' && inputs.usePlaywrightContainer != 'no' && inputs.browser == 'chromium' && !contains(inputs.runs_on_labels, 'windows')) && inputs.playwrightChromiumDockerImage || '' }}
       # --ipc=host avoids Chromium running out of memory in /dev/shm.
       # --init reaps zombie browser processes properly.
-      options: --ipc=host --init
+      options: --ipc=host --init --user pwuser
       env:
         # The Next.js standalone server template binds to
         # `process.env.HOSTNAME || '0.0.0.0'` (see
@@ -235,17 +238,6 @@ jobs:
           else
             echo "fnm not found."
             echo "found=false" >> $GITHUB_OUTPUT
-          fi
-
-      # GitHub Actions sets `HOME=/github/home` for every step in a
-      # container job and overrides anything set via `container.env`.
-      # Keep GitHub's mounted home directory owned by the current container
-      # user before bootstrapping tools that write under $HOME.
-      - name: Take ownership of /github/home (Linux container)
-        if: ${{ runner.os == 'Linux' && inputs.needsPlaywright != 'no' && inputs.skipInstallBuild != 'yes' && inputs.usePlaywrightContainer != 'no' && inputs.browser == 'chromium' && !contains(inputs.runs_on_labels, 'windows') }}
-        run: |
-          if [ "$(id -u)" = "0" ] && [ -d /github/home ]; then
-            chown -R root:root /github/home
           fi
 
       - name: Install fnm
@@ -303,13 +295,6 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           fetch-depth: 25
-
-      - name: Mark workspace as safe for Git (Linux container)
-        if: ${{ runner.os == 'Linux' }}
-        run: |
-          if [ "$(id -u)" = "0" ]; then
-            git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          fi
 
       # Cache pnpm store on GitHub-hosted runners (self-hosted runners have
       # their own persistent storage). Also fire inside the Playwright
