@@ -1,4 +1,4 @@
-# ppr-loop (sub-reference of next-instant-optimizer)
+# ppr-loop (sub-reference of next-cache-components-optimizer)
 
 The diagnostic loop for **page-render** optimization: grow the
 static shell of a single `cacheComponents` page so first paint
@@ -25,7 +25,7 @@ shell + Suspense fallbacks.
 
 ### diagnose
 
-1. **Sanity-check the view.** Confirm the visible content is the
+1. **Validate the view.** Confirm the visible content is the
    shell, not the dev error overlay (which can paint a sparse
    viewport that mimics a partially-suspended shell). Any of these
    signals means it's a no-shell state — surface the bailout from
@@ -88,5 +88,5 @@ Re-take the shell-only render. The targeted candidate's gap
 should be strictly smaller, or gone (content promoted to shell).
 If neither, undo — a refactor that compiles but doesn't grow the
 shell is still a regression. Then re-run the diagnose-step-1
-sanity check — a botched extract can introduce a no-shell state
+validation — a botched extract can introduce a no-shell state
 where there wasn't one before.

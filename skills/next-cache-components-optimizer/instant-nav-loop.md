@@ -1,4 +1,4 @@
-# instant-nav-loop (sub-reference of next-instant-optimizer)
+# instant-nav-loop (sub-reference of next-cache-components-optimizer)
 
 The diagnostic loop for **in-app navigation** optimization: make
 the swap from route A to route B commit a usable shell on the
@@ -36,15 +36,15 @@ complex URLs, and click-only navs without anyone typing a URL.
 Read `agent-browser get url` again to anchor B.
 
 Do **not** set the instant cookie in preflight. It also affects
-direct-load (not only SPA nav) — setting it now would lock A's
-DOM into the pending state and corrupt `Cap1`. Set it only for
-the verify step's direct-load.
+direct-load (not only client-side nav) — setting it now would
+lock A's DOM into the pending state and corrupt `Cap1`. Set it
+only for the verify step's direct-load.
 
 ## loop
 
 ### diagnose
 
-1. **Sanity-check the view on A.** Confirm A actually rendered —
+1. **Validate the view on A.** Confirm A actually rendered —
    not the dev error overlay, not a 500. Signals A is broken;
    surface the bailout from `mcp get_logs` and stop:
    - `mcp get_page_metadata` returns `segments: []` or
@@ -58,10 +58,10 @@ the verify step's direct-load.
    `agent-browser react suspense --json` → record as `Cap1`.
 
 3. **Navigate via `pushstate B`.** This calls
-   `window.next.router.push()` under the hood — the real SPA-nav
-   code path including the segment-cache fetch. Wait for DOM
-   stability again. Re-run the sanity check on B (URL is now B,
-   page rendered, no 500). Record `Cap2`.
+   `window.next.router.push()` under the hood — the real
+   client-side nav code path including the segment-cache fetch.
+   Wait for DOM stability again. Re-run the validation on B
+   (URL is now B, page rendered, no 500). Record `Cap2`.
 
 4. **Diff.** `Cap2 − Cap1` is the set of segments newly mounted
    on B's path — the nav-actionable candidates. `Cap1 ∩ Cap2` is
@@ -75,7 +75,7 @@ the verify step's direct-load.
    the source you read.
 
 6. **If one boundary dominates `Cap2 − Cap1`,** push-down on it
-   is just nesting Suspense — that wrapper _is_ the new segment's
+   only nests Suspense — that wrapper _is_ the new segment's
    shell. Read the source it wraps, enumerate the awaits and
    async children inside, and treat _those_ as the real
    candidates. Recurse with the inner set.
@@ -113,7 +113,7 @@ then `cacheLife('<profile>')` from the agreed preset.
 
 ### verify
 
-Two checks, then a sanity re-check:
+Two checks, then a validation re-check:
 
 1. **Two-capture diff still healthy (no cookie).** Navigate back
    to A, wait for stability, re-capture `Cap1`. `pushstate B`,
@@ -128,15 +128,15 @@ Two checks, then a sanity re-check:
    of B plus content-shaped fallbacks. A blank page means the
    shell isn't actually static; a `blocking-route` error in
    `mcp get_logs` names an unwrapped blocker.
-3. **Re-run the diagnose sanity check on A and B.** A botched
+3. **Re-run the diagnose validation on A and B.** A botched
    extract can introduce a no-shell state or a 500 — a forgotten
    prop, a moved import, an accidentally-imported server-only
-   module. If sanity fails on either route, undo.
+   module. If validation fails on either route, undo.
 
 ## reference (loop-specific primitives)
 
 ```
-agent-browser pushstate <url>     real SPA nav via
+agent-browser pushstate <url>     real client-side nav via
                                   window.next.router.push();
                                   zero HTTP request
 

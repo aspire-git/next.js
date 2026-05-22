@@ -51,14 +51,14 @@ Read the user's request and pick:
   feeling slow on initial load, or about wanting more of a page
   prerendered before any dynamic data streams in. Phrasing like
   "this page is slow", "the dashboard takes forever to load",
-  "make the shell bigger". Now `Read` [[ppr-loop]] and follow it.
+  "grow the shell". Now `Read` [[ppr-loop]] and follow it.
 - **Nav loop** — when the complaint is about _moving between two
   routes_ feeling slow, or about a click that should feel instant
   but stutters. Phrasing like "clicking from X to Y is slow",
   "this nav feels janky", "the swap stalls". Now `Read`
   [[instant-nav-loop]] and follow it.
 
-When the request is ambiguous (just "feels slow"), ask the user
+When the request is ambiguous (only "feels slow"), ask the user
 which scenario they mean. Don't pick both.
 
 ## two refactor levers (shared)
@@ -70,7 +70,7 @@ Both loops use the same two levers, with the same autonomy rules:
   shell. Mechanical; apply autonomously when trivial.
   - **Recurse, don't blind-wrap.** If a Suspense boundary already
     wraps a component that contains _both_ static content and the
-    I/O, do not push-down on that wrapper — that just re-wraps in
+    I/O, do not push-down on that wrapper — that only re-wraps in
     Suspense. Read inside, find the actual `await`, extract the
     I/O-dependent JSX into a new leaf, and lift the static
     siblings up. The wrapper's `<Suspense>` may even become
@@ -81,7 +81,7 @@ Both loops use the same two levers, with the same autonomy rules:
   (`seconds` / `minutes` / `hours` / `days` / `weeks` / `max` /
   `default`).
 
-Push-down only shrinks the dynamic hole; cache eliminates it.
+Push-down only shrinks the dynamic gap; cache eliminates it.
 For maximum benefit you can apply both — push-down to lift the
 static structure, then cache on the extracted leaf to make the
 remaining data prefetchable.
