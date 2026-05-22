@@ -468,6 +468,7 @@ export interface ExperimentalConfig {
   clientParamParsingOrigins?: string[]
   cachedNavigations?: boolean
   dynamicOnHover?: boolean
+  turbopackPrefetchInDev?: boolean
   useOffline?: boolean
   optimisticRouting?: boolean
   /**
@@ -1977,6 +1978,7 @@ export const defaultConfig = Object.freeze({
     clientParamParsingOrigins: undefined,
     cachedNavigations: false,
     dynamicOnHover: false,
+    turbopackPrefetchInDev: false,
     useOffline: false,
     varyParams: true,
     optimisticRouting: true,
